@@ -1,7 +1,8 @@
 /** The planting plan: ten columns, always forwards, always with a gentle option. */
+import { nextRandom } from "../../../shared/gameMath.ts";
 import { CHART_COLUMNS, REGION_COLUMNS, REGIONS } from "../config.ts";
 import type { ChartColumn, ChartNode, ChartNodeKind, OddityId, RivalId } from "../contracts.ts";
-import { nextRandom, shuffle } from "./rng.ts";
+import { shuffle } from "./rng.ts";
 
 type EncounterKind = "fight" | "dig" | "oddity";
 

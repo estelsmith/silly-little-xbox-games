@@ -1,5 +1,6 @@
+import { clamp01Finite } from "../../shared/gameMath.ts";
+import { createSvgElement } from "../../shared/hudDom.ts";
 import { OBELISK_POS, SUPPLY_BEACON_COLORS } from "./constants.ts";
-import { clamp01, createSvgElement } from "./hudStyles.ts";
 import type { DinoSnapshot, PrimalSnapshot, StructureKind } from "./types.ts";
 import {
   DISTANT_OBELISKS,
@@ -15,9 +16,9 @@ export function worldToMapCoord(
   worldZ: number,
 ): { readonly mx: number; readonly my: number } {
   const span = ISLAND_MAP_BOUNDS.max - ISLAND_MAP_BOUNDS.min;
-  const nx = clamp01((worldX - ISLAND_MAP_BOUNDS.min) / span);
+  const nx = clamp01Finite((worldX - ISLAND_MAP_BOUNDS.min) / span);
   // North (+Z) is top of the map (my = 0)
-  const ny = clamp01((ISLAND_MAP_BOUNDS.max - worldZ) / span);
+  const ny = clamp01Finite((ISLAND_MAP_BOUNDS.max - worldZ) / span);
   return {
     mx: Math.round((12 + nx * (MAP_SIZE - 24)) * 10) / 10,
     my: Math.round((12 + ny * (MAP_SIZE - 24)) * 10) / 10,

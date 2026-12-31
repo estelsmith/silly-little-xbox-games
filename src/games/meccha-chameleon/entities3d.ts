@@ -14,6 +14,7 @@ import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
+import { clamp } from "../../shared/gameMath.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import {
   DEFAULT_CAMERA_FOV,
@@ -231,10 +232,6 @@ const SCRATCH_SCALE = new Vector3();
 const SCRATCH_QUAT = new Quaternion();
 const SCRATCH_MATRIX = new Matrix();
 const SCRATCH_COLOR = new Color3();
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * clamp(t, 0, 1);

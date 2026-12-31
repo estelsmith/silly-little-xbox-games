@@ -1,3 +1,4 @@
+import { clamp, finiteOrZero } from "../../shared/gameMath.ts";
 import {
   BOSS_PIT_PLAYER_START_POS,
   DAZE_BASE_DURATION_SEC,
@@ -21,8 +22,6 @@ import {
   ZONE_GATE_2_Z,
 } from "./constants.ts";
 import {
-  clamp,
-  finiteOrZero,
   getBaseFloorY,
   resolveCircleArenaAndObstacles,
   type ZoneGateState,

@@ -1,4 +1,5 @@
 import { acquireAudioContext, subscribeVisibilityChange } from "../../shared/audio.ts";
+import { clampFinite } from "../../shared/gameMath.ts";
 import { rampParamSmooth } from "../../shared/proceduralAudio.ts";
 import { SoundBank, type SoundBankOptions } from "../../shared/soundAssets.ts";
 import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
@@ -78,15 +79,8 @@ const DEFAULT_MUSIC_FADE_BY_STATE: Readonly<Record<MusicState, number>> = {
   none: 0.8,
 };
 
-function clamp(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.max(min, Math.min(max, value));
-}
-
 function clampPan(pan: number): number {
-  return clamp(pan, -0.8, 0.8);
+  return clampFinite(pan, -0.8, 0.8);
 }
 
 function computeDistanceGain(
@@ -98,7 +92,7 @@ function computeDistanceGain(
   const dx = pos.x - playerX;
   const dz = pos.z - playerZ;
   const dist = Math.hypot(dx, dz);
-  return clamp(1 - dist / SPATIAL_ATTENUATION_MAX_DIST, minGain, 1);
+  return clampFinite(1 - dist / SPATIAL_ATTENUATION_MAX_DIST, minGain, 1);
 }
 
 function deriveMusicStateFromSnapshot(snapshot: SimSnapshot): MusicState {
@@ -478,7 +472,7 @@ export class HellbreakerAudio {
       }
     }
     const dist = Math.sqrt(nearestDistSq);
-    const proximity = clamp(1 - dist / BRAZIER_HEARING_RADIUS, 0, 1);
+    const proximity = clampFinite(1 - dist / BRAZIER_HEARING_RADIUS, 0, 1);
 
     if (proximity > 0.04) {
       this.bank.syncLoop("loop-hellfire-embers", {
@@ -1035,7 +1029,9 @@ export class HellbreakerAudio {
 
       case "pincushion-detonate":
         status = this.playClip("armor-shatter", {
-          gain: clamp(0.85 + event.spikes * 0.05, 0.85, 1.2) * this.getDistanceGain(event.position),
+          gain:
+            clampFinite(0.85 + event.spikes * 0.05, 0.85, 1.2) *
+            this.getDistanceGain(event.position),
           rate: 1.12,
           cooldownSec: 0.1,
           maxConcurrent: 2,

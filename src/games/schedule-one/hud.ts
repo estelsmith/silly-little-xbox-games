@@ -1,3 +1,4 @@
+import { createKeycapFactory } from "../../shared/hudDom.ts";
 import {
   appendInlineHintElements,
   createXboxGlyphElement,
@@ -1796,12 +1797,7 @@ const HUD_STYLES = `
 }
 `;
 
-function createKeycap(doc: Document, text: string, inline = false): HTMLSpanElement {
-  const el = doc.createElement("span");
-  el.className = inline ? "s1-keycap inline" : "s1-keycap";
-  el.textContent = text;
-  return el;
-}
+const createKeycap = createKeycapFactory("s1-keycap");
 
 function getItemGlyph(item: InventoryItem): string {
   switch (item.category) {

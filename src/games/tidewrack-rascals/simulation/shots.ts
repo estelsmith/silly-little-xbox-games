@@ -1,4 +1,5 @@
 /** Every shot in the air, for duels and the finale alike. */
+import { nextRandom } from "../../../shared/gameMath.ts";
 import {
   BASS_DAMAGE,
   BASS_RELOAD,
@@ -45,7 +46,7 @@ import { partDistance } from "./boarding.ts";
 import { dazeCrew, isAtWork, workSpeed } from "./crew.ts";
 import { WATERLINE_Y, duelRaftFrame, partWorld } from "./frames.ts";
 import { damagePart, findPart, isFloat, isGun, partWorks } from "./raft.ts";
-import { nextRandom, randomBetween, randomInt } from "./rng.ts";
+import { randomBetween, randomInt } from "./rng.ts";
 
 const DEG = Math.PI / 180;
 const EDGE_X = 1400;

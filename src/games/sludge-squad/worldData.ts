@@ -1,3 +1,4 @@
+import { createSeededRandom, lerp } from "../../shared/gameMath.ts";
 import {
   FORTIFICATION_COSTS,
   HUB_BARREL_RESPAWN_SEC,
@@ -527,16 +528,6 @@ const PROPS: readonly PropPlacementDef[] = [
   { id: "pine-18", x: 28, z: 82, yaw: 0.4, scale: 1.06, kind: "dead-pine" },
 ];
 
-function createWorldRng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 /**
  * Computes the two world-space circular root pillar footings for a `tendril-arch` prop.
  * Under Babylon left-handed `rotation.y = prop.yaw`, local `(-halfSpan, 0)` and `(+halfSpan, 0)`
@@ -598,7 +589,7 @@ interface BoulderGenerationInput {
 function generateDeterministicBoulders(
   input: BoulderGenerationInput,
 ): readonly BoulderPlacementDef[] {
-  const rng = createWorldRng(input.seed);
+  const rng = createSeededRandom(input.seed);
   const placed: BoulderPlacementDef[] = [];
 
   const isClearForBoulder = (x: number, z: number, r: number): boolean => {
@@ -1641,10 +1632,6 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   }
   const t = Math.max(0, Math.min(1, (x - edge0) / denom));
   return t * t * (3 - 2 * t);
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
 }
 
 function smoothRectMask(

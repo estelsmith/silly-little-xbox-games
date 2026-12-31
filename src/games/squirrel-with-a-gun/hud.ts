@@ -1,3 +1,9 @@
+import {
+  createKeycapFactory,
+  createSvgElement,
+  fitHudToCanvas,
+  formatClock,
+} from "../../shared/hudDom.ts";
 import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
 import {
   GAME_TITLE,
@@ -17,9 +23,6 @@ import type {
   SquirrelSimulation,
 } from "./simulation.ts";
 
-const LOGICAL_W = 1280;
-const LOGICAL_H = 720;
-const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_BULLET_PIPS = 12;
 const RELOAD_RING_RADIUS = 10;
 const RELOAD_RING_CIRCUMFERENCE = 2 * Math.PI * RELOAD_RING_RADIUS;
@@ -928,26 +931,7 @@ const HUD_STYLES = `
 }
 `;
 
-export function formatHeistClock(elapsedSec: number): string {
-  const safe = Math.max(0, Math.floor(elapsedSec));
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-}
-
-function createKeycap(doc: Document, label: string, inline = false): HTMLSpanElement {
-  const el = doc.createElement("span");
-  el.className = inline ? "sq-keycap inline" : "sq-keycap";
-  el.textContent = label;
-  return el;
-}
-
-function createSvgElement(doc: Document, tag: string): Element {
-  if (typeof doc.createElementNS === "function") {
-    return doc.createElementNS(SVG_NS, tag);
-  }
-  return doc.createElement(tag);
-}
+const createKeycap = createKeycapFactory("sq-keycap");
 
 interface ReloadRingNodes {
   readonly wrap: HTMLDivElement;
@@ -1639,10 +1623,7 @@ export class SquirrelHud {
     if (!this.root) {
       return;
     }
-    const scaleX = fittedWidth / LOGICAL_W;
-    const scaleY = fittedHeight / LOGICAL_H;
-    const scale = Math.max(0.25, Math.min(scaleX, scaleY));
-    this.root.style.transform = `translate(-50%, -50%) scale(${String(scale)})`;
+    fitHudToCanvas(this.root, fittedWidth, fittedHeight);
   }
 
   private renderStageSelectorHint(useXboxControls: boolean): void {
@@ -1808,7 +1789,7 @@ export class SquirrelHud {
       card.metaEl.classList.toggle("cleared", rec.cleared);
       if (rec.cleared) {
         const timeStr =
-          rec.bestClearTimeSec !== null ? formatHeistClock(rec.bestClearTimeSec) : "CLEARED";
+          rec.bestClearTimeSec !== null ? formatClock(rec.bestClearTimeSec) : "CLEARED";
         const rankStr = rec.bestRank ? ` • RANK ${rec.bestRank}` : "";
         card.metaEl.textContent = `${timeStr}${rankStr}`;
       } else {
@@ -1886,7 +1867,7 @@ export class SquirrelHud {
     if (sim.mode === "victory" || sim.mode === "defeat") {
       const availableOpts = sim.getAvailableEndOptions();
       const hasNextStage = sim.mode === "victory" && getNextLevelId(sim.levelId) !== null;
-      const endSig = `${sim.mode}:${sim.levelId}:${hasNextStage ? "1" : "0"}:${sim.rankSummary.rank}:${String(sim.rankSummary.score)}:${String(sim.goldenAcornCount)}:${String(sim.takedownCount)}:${String(sim.brownAcornCount)}:${formatHeistClock(sim.elapsedSec)}`;
+      const endSig = `${sim.mode}:${sim.levelId}:${hasNextStage ? "1" : "0"}:${sim.rankSummary.rank}:${String(sim.rankSummary.score)}:${String(sim.goldenAcornCount)}:${String(sim.takedownCount)}:${String(sim.brownAcornCount)}:${formatClock(sim.elapsedSec)}`;
       if (this.lastEndSig !== endSig) {
         this.lastEndSig = endSig;
         const isVictory = sim.mode === "victory";
@@ -1907,7 +1888,7 @@ export class SquirrelHud {
           this.endRankLabelEl.textContent = `HEIST RANK • ${sim.rankSummary.rankTitle}`;
           this.endRankScoreEl.textContent = `${sim.rankSummary.score.toLocaleString()} PTS`;
         }
-        if (this.endTimeEl) this.endTimeEl.textContent = formatHeistClock(sim.elapsedSec);
+        if (this.endTimeEl) this.endTimeEl.textContent = formatClock(sim.elapsedSec);
         if (this.endGoldenEl) {
           this.endGoldenEl.textContent = `${String(sim.goldenAcornCount)} / ${String(sim.goldenAcorns.length)}`;
         }

@@ -1,9 +1,10 @@
 import {
   getSafeStorage,
   readStorageJson,
+  sanitizeFloat,
   sanitizeMinInt,
-  writeStorageJson,
   type StorageLike,
+  writeStorageJson,
 } from "../../shared/storage.ts";
 import {
   ALL_BLUEPRINT_IDS,
@@ -219,13 +220,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function clampFloat(value: unknown, min: number, max: number, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return fallback;
-  }
-  return Math.max(min, Math.min(max, value));
-}
-
 /** Like `clampFloat`, but keeps a missing or non-numeric field absent instead of inventing a value. */
 function clampOptionalFloat(value: unknown, min: number, max: number): number | undefined {
   return typeof value === "number" && Number.isFinite(value)
@@ -290,7 +284,7 @@ function sanitizeToolDurability(raw: unknown): Readonly<Partial<Record<ToolTierI
   }
   for (const [key, value] of Object.entries(raw)) {
     if (VALID_TOOL_TIERS.has(key) && typeof value === "number" && Number.isFinite(value)) {
-      result[key as ToolTierId] = clampFloat(value, 0, 100, 100);
+      result[key as ToolTierId] = sanitizeFloat(value, 0, 100, 100);
     }
   }
   return result;
@@ -389,12 +383,12 @@ function sanitizeStructure(raw: unknown): SavedStructureRecord | null {
     kind,
     tier: parseStructureTier(raw.tier, kind),
     x: pos.x,
-    y: clampFloat(raw.y, -6, 30, 1.8),
+    y: sanitizeFloat(raw.y, -6, 30, 1.8),
     z: pos.z,
-    yaw: clampFloat(raw.yaw, -Math.PI * 2, Math.PI * 2, 0),
+    yaw: sanitizeFloat(raw.yaw, -Math.PI * 2, Math.PI * 2, 0),
     lit: canBurn ? Boolean(raw.lit) : false,
     doorOpen: kind === "doorframe" ? Boolean(raw.doorOpen) : false,
-    fuelSeconds: canBurn ? clampFloat(raw.fuelSeconds, 0, 3600, 0) : 0,
+    fuelSeconds: canBurn ? sanitizeFloat(raw.fuelSeconds, 0, 3600, 0) : 0,
     ...(canBurn && Boolean(raw.pendingCharcoalFromFuel) ? { pendingCharcoalFromFuel: true } : {}),
     inventory: sanitizePartialInventory(raw.inventory),
   };
@@ -428,16 +422,16 @@ function sanitizeTamedDino(raw: unknown): SavedTamedDinoRecord | null {
     colorVariant: Math.min(3, sanitizeMinInt(raw.colorVariant, 0)),
     x: pos.x,
     z: pos.z,
-    yaw: clampFloat(raw.yaw, -Math.PI * 2, Math.PI * 2, 0),
-    hp: clampFloat(raw.hp, 1, 8000, 100),
-    stamina: clampFloat(raw.stamina, 0, 1000, 100),
+    yaw: sanitizeFloat(raw.yaw, -Math.PI * 2, Math.PI * 2, 0),
+    hp: sanitizeFloat(raw.hp, 1, 8000, 100),
+    stamina: sanitizeFloat(raw.stamina, 0, 1000, 100),
     saddled,
     whistleOrder,
     stance,
     xp: Math.min(999999, sanitizeMinInt(raw.xp, 0)),
     statPoints: Math.min(50, sanitizeMinInt(raw.statPoints, 0)),
     statLevels: sanitizeDinoStatLevels(raw.statLevels),
-    saddleArmor: clampFloat(raw.saddleArmor, 0, 100, defaultArmor),
+    saddleArmor: sanitizeFloat(raw.saddleArmor, 0, 100, defaultArmor),
     plateMode: parseStegoPlateMode(raw.plateMode),
     inventory: sanitizePartialInventory(raw.inventory),
     ...(wildLevel !== undefined ? { wildLevel: Math.floor(wildLevel) } : {}),
@@ -570,10 +564,10 @@ export function loadSavedRun(storage?: StorageLike | null): PrimalSaveData | nul
       );
       deathBeacon = {
         x: beaconPos.x,
-        y: clampFloat(parsed.deathBeacon.y, -6, 35, 1.85),
+        y: sanitizeFloat(parsed.deathBeacon.y, -6, 35, 1.85),
         z: beaconPos.z,
         dropped,
-        remainingSeconds: clampFloat(
+        remainingSeconds: sanitizeFloat(
           parsed.deathBeacon.remainingSeconds,
           1,
           DEATH_BEACON_DURATION_SECONDS,
@@ -614,21 +608,21 @@ export function loadSavedRun(storage?: StorageLike | null): PrimalSaveData | nul
   return {
     version: 1,
     day: Math.min(999, sanitizeMinInt(parsed.day, 1)),
-    timeMinutes: clampFloat(parsed.timeMinutes, 0, DAY_MINUTES - 0.01, INITIAL_TIME_MINUTES),
+    timeMinutes: sanitizeFloat(parsed.timeMinutes, 0, DAY_MINUTES - 0.01, INITIAL_TIME_MINUTES),
     player: {
       x: playerPos.x,
-      y: clampFloat(rawPlayer.y, -6, 45, 1.85),
+      y: sanitizeFloat(rawPlayer.y, -6, 45, 1.85),
       z: playerPos.z,
-      yaw: clampFloat(rawPlayer.yaw, -Math.PI * 2, Math.PI * 2, 0),
-      pitch: clampFloat(rawPlayer.pitch, MIN_PITCH_RAD, MAX_PITCH_RAD, 0),
-      hp: clampFloat(rawPlayer.hp, 1, 1200, 100),
-      stamina: clampFloat(rawPlayer.stamina, 0, 1200, 100),
-      food: clampFloat(rawPlayer.food, 0, 100, 100),
-      water: clampFloat(rawPlayer.water, 0, 100, 100),
-      oxygen: clampFloat(rawPlayer.oxygen, 0, 1200, 100),
-      torpor: clampFloat(rawPlayer.torpor, 0, 200, 0),
+      yaw: sanitizeFloat(rawPlayer.yaw, -Math.PI * 2, Math.PI * 2, 0),
+      pitch: sanitizeFloat(rawPlayer.pitch, MIN_PITCH_RAD, MAX_PITCH_RAD, 0),
+      hp: sanitizeFloat(rawPlayer.hp, 1, 1200, 100),
+      stamina: sanitizeFloat(rawPlayer.stamina, 0, 1200, 100),
+      food: sanitizeFloat(rawPlayer.food, 0, 100, 100),
+      water: sanitizeFloat(rawPlayer.water, 0, 100, 100),
+      oxygen: sanitizeFloat(rawPlayer.oxygen, 0, 1200, 100),
+      torpor: sanitizeFloat(rawPlayer.torpor, 0, 200, 0),
       cameraView: parseCameraView(rawPlayer.cameraView),
-      xpBoostTimer: clampFloat(rawPlayer.xpBoostTimer, 0, 1800, 0),
+      xpBoostTimer: sanitizeFloat(rawPlayer.xpBoostTimer, 0, 1800, 0),
       level: Math.min(50, sanitizeMinInt(rawPlayer.level, 1)),
       xp: Math.min(999999, sanitizeMinInt(rawPlayer.xp, 0)),
       blueprintPoints: Math.min(500, sanitizeMinInt(rawPlayer.blueprintPoints, 0)),

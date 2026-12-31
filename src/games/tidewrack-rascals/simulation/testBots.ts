@@ -1,4 +1,5 @@
 /** Scripted players for tests and balance runs. Not used by the game itself. */
+import { nextRandom } from "../../../shared/gameMath.ts";
 import { DIG_MOORING_X, PARTS, REGIONS } from "../config.ts";
 import { GRID_COLS, GRID_ROWS, STEP_SEC } from "../contracts.ts";
 import type {
@@ -28,7 +29,6 @@ import {
   workCellFor,
 } from "./nav.ts";
 import { checkPlacement, isGun, partWorks, raftStats } from "./raft.ts";
-import { nextRandom } from "./rng.ts";
 import { duelMuzzle } from "./shots.ts";
 import { countHoles } from "./water.ts";
 import { outfitForRegion, visitNode } from "./poses.ts";

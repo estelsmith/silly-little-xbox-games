@@ -1,6 +1,7 @@
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import type { Scene } from "@babylonjs/core/scene";
+import { clampByte, createSeededRandom, lerp } from "../../shared/gameMath.ts";
 import type { CompiledSpriteAsset } from "../../shared/spriteAssets.ts";
 import {
   FOLIAGE_DOUGLAS_FIR_ASSET,
@@ -73,26 +74,6 @@ export function canCreateProceduralTexture(scene: Scene): boolean {
   }
 }
 
-function createRng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function clampByte(v: number): number {
-  if (v <= 0) return 0;
-  if (v >= 255) return 255;
-  return (v + 0.5) | 0;
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
 function smoothstep(t: number): number {
   return t * t * (3 - 2 * t);
 }
@@ -108,7 +89,7 @@ function makeLattice(size: number, seed: number): PeriodicLattice {
   while (pow2 < size) {
     pow2 <<= 1;
   }
-  const rng = createRng(seed);
+  const rng = createSeededRandom(seed);
   const values = new Float32Array(pow2 * pow2);
   for (let i = 0; i < values.length; i += 1) {
     values[i] = rng();
@@ -553,7 +534,7 @@ function generateWallTexture(scene: Scene): DynamicTexture {
   const size = 256;
   const fbm = createFbmSampler(8, 3, 14519);
   const fbmMoss = createFbmSampler(10, 3, 14561);
-  const rng = createRng(14533);
+  const rng = createSeededRandom(14533);
 
   const tex = new DynamicTexture("toxic-tex-wall", { width: size, height: size }, scene, true);
   const ctx = tex.getContext();
@@ -650,7 +631,7 @@ function generateWallTexture(scene: Scene): DynamicTexture {
 function generateBuildingTexture(scene: Scene): DynamicTexture {
   const size = 256;
   const fbm = createFbmSampler(8, 3, 15607);
-  const rng = createRng(15641);
+  const rng = createSeededRandom(15641);
 
   const tex = new DynamicTexture("toxic-tex-building", { width: size, height: size }, scene, true);
   const ctx = tex.getContext();
@@ -762,7 +743,7 @@ function generateBarrierTexture(scene: Scene): DynamicTexture {
 function generateGateArmorTexture(scene: Scene): DynamicTexture {
   const size = 256;
   const fbm = createFbmSampler(8, 3, 17837);
-  const rng = createRng(17863);
+  const rng = createSeededRandom(17863);
   const tex = new DynamicTexture(
     "toxic-tex-gate-armor",
     { width: size, height: size },
@@ -832,7 +813,7 @@ function generateGateArmorTexture(scene: Scene): DynamicTexture {
 function generateGateHazardTexture(scene: Scene): DynamicTexture {
   const width = 512;
   const height = 128;
-  const rng = createRng(18911);
+  const rng = createSeededRandom(18911);
   const tex = new DynamicTexture("toxic-tex-gate-hazard", { width, height }, scene, true);
   const ctx = tex.getContext();
 
@@ -963,7 +944,7 @@ function generateCliffTexture(scene: Scene): DynamicTexture {
 function generateWoodTexture(scene: Scene): DynamicTexture {
   const size = 256;
   const fbmGrain = createFbmSampler(8, 3, 23053);
-  const rng = createRng(23081);
+  const rng = createSeededRandom(23081);
 
   const tex = new DynamicTexture("toxic-tex-wood", { width: size, height: size }, scene, true);
   const ctx = tex.getContext();
@@ -1492,7 +1473,7 @@ export function generateBiomeSkyDomeTexture(
 export function generateNeonMotelSignTexture(scene: Scene): DynamicTexture {
   const width = 512;
   const height = 256;
-  const rng = createRng(33109);
+  const rng = createSeededRandom(33109);
   const tex = new DynamicTexture("toxic-tex-neon-motel-sign", { width, height }, scene, true);
   const ctx = tex.getContext();
 
@@ -1635,7 +1616,7 @@ export function generateDamStencilTexture(scene: Scene): DynamicTexture {
   const width = 512;
   const height = 256;
   const fbm = createFbmSampler(8, 3, 34211);
-  const rng = createRng(34259);
+  const rng = createSeededRandom(34259);
   const tex = new DynamicTexture("toxic-tex-dam-a11-stencil", { width, height }, scene, true);
   const ctx = tex.getContext();
   const img = ctx.getImageData(0, 0, width, height);
@@ -1727,7 +1708,7 @@ export function generateHighwayAsphaltTexture(scene: Scene): DynamicTexture {
   const fbmGrit = createFbmSampler(16, 2, 36341);
   const fbmCrack = createFbmSampler(8, 3, 37363);
   const fbmPuddle = createFbmSampler(4, 3, 38377);
-  const rng = createRng(39409);
+  const rng = createSeededRandom(39409);
   const tex = new DynamicTexture(
     "toxic-tex-highway-asphalt",
     { width: size, height: size },
@@ -1934,7 +1915,7 @@ export function generateRoadsideBillboardTexture(scene: Scene): DynamicTexture {
   const width = 512;
   const height = 256;
   const fbm = createFbmSampler(8, 3, 40507);
-  const rng = createRng(40529);
+  const rng = createSeededRandom(40529);
   const tex = new DynamicTexture("toxic-tex-motel-billboard", { width, height }, scene, true);
   const ctx = tex.getContext();
   const img = ctx.getImageData(0, 0, width, height);
@@ -2060,7 +2041,7 @@ export function generateRoadsideBillboardTexture(scene: Scene): DynamicTexture {
 function generateHelipadTexture(scene: Scene): DynamicTexture {
   const size = 256;
   const fbm = createFbmSampler(8, 4, 27319);
-  const rng = createRng(27361);
+  const rng = createSeededRandom(27361);
 
   const tex = new DynamicTexture("toxic-tex-helipad", { width: size, height: size }, scene, true);
   const ctx = tex.getContext();
@@ -2154,7 +2135,7 @@ function generateHelipadTexture(scene: Scene): DynamicTexture {
 function generateMarshReedTexture(scene: Scene): DynamicTexture {
   const width = 128;
   const height = 256;
-  const rng = createRng(28411);
+  const rng = createSeededRandom(28411);
 
   const tex = new DynamicTexture("toxic-tex-marsh-reed", { width, height }, scene, true);
   const ctx = tex.getContext();
@@ -2252,7 +2233,7 @@ function generateMarshReedTexture(scene: Scene): DynamicTexture {
 function generateScrubGrassTexture(scene: Scene): DynamicTexture {
   const width = 128;
   const height = 128;
-  const rng = createRng(29501);
+  const rng = createSeededRandom(29501);
 
   const tex = new DynamicTexture("toxic-tex-scrub-grass", { width, height }, scene, true);
   const ctx = tex.getContext();
@@ -2640,7 +2621,7 @@ export function generateFireFlipbook4x4Texture(scene: Scene): DynamicTexture {
   const fbmMain = createFbmSampler(4, 3, 21107);
   const fbmWarp = createFbmSampler(3, 2, 21139);
   const fbmFine = createFbmSampler(8, 2, 21163);
-  const sparkRng = createRng(21211);
+  const sparkRng = createSeededRandom(21211);
 
   const tex = new DynamicTexture(
     "toxic-tex-vfx-fire-flipbook-4x4",

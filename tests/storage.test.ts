@@ -4,12 +4,22 @@ import {
   createHighScoreStore,
   getSafeStorage,
   readStorageJson,
+  sanitizeFloat,
   sanitizeMinInt,
   writeStorageJson,
   type StorageLike,
 } from "../src/shared/storage.ts";
 
 describe("shared storage utilities", () => {
+  it("limits stored decimals and falls back on anything that is not a finite number", () => {
+    expect(sanitizeFloat(0.4, 0, 1, 0.5)).toBe(0.4);
+    expect(sanitizeFloat(-3, 0, 1, 0.5)).toBe(0);
+    expect(sanitizeFloat(7, 0, 1, 0.5)).toBe(1);
+    for (const bad of [Number.NaN, Infinity, -Infinity, "0.4", null, undefined, {}]) {
+      expect(sanitizeFloat(bad, 0, 1, 0.5)).toBe(0.5);
+    }
+  });
+
   it("reads and writes JSON safely with custom storage", () => {
     const storage = createMemoryStorage();
     expect(readStorageJson("missing", storage)).toBeNull();

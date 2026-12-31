@@ -12,6 +12,7 @@ import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
+import { clamp, lerp } from "../../shared/gameMath.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import { PALETTE } from "./constants.ts";
 import type { HellbreakerModelCatalog } from "./modelCatalog.ts";
@@ -139,14 +140,6 @@ interface MeleeSlotRig {
   readonly root: TransformNode;
   readonly fallbackRoot: TransformNode;
   readonly dreadmaceOverlay: TransformNode | null;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
 }
 
 function createLitMaterial(

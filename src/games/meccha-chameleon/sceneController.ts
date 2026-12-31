@@ -2,13 +2,14 @@ import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
 import {
-  createBabylonStartupSession,
-  runWideFovShaderWarmup,
   type BabylonLoadingTheme,
   type BabylonStartupSession,
+  createBabylonStartupSession,
+  runWideFovShaderWarmup,
   type WideFovWarmupPose,
 } from "../../shared/babylonLoading.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
+import { getActiveInputMode } from "../../shared/hudDom.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { PointerLockController } from "../../shared/pointerLock.ts";
@@ -683,14 +684,7 @@ export class MecchaSceneController {
   }
 
   private getActiveInputMode(): InputMode {
-    if (this.debugInputModeOverride !== null) {
-      return this.debugInputModeOverride;
-    }
-    const activeBinding = this.context.input.getLastActiveBinding?.();
-    if (activeBinding) {
-      return activeBinding.kind === "gamepad" ? "xbox" : "keyboard-mouse";
-    }
-    return this.context.input.getSnapshot().gamepadConnected ? "xbox" : "keyboard-mouse";
+    return this.debugInputModeOverride ?? getActiveInputMode(this.context.input);
   }
 
   private syncMouseRightMapping(): void {

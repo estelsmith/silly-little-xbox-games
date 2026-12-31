@@ -14,6 +14,8 @@ import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
+import { canPaintTextures } from "../../shared/babylonSceneUtils.ts";
+import { clamp, lerp } from "../../shared/gameMath.ts";
 import { ARENA_HALF_SIZE, PALETTE } from "./constants.ts";
 import { getBaseFloorY } from "./simGeometry.ts";
 import type {
@@ -234,31 +236,9 @@ interface MistCard {
   readonly speed: number;
 }
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
 function deterministicHash(seed: number): number {
   const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
   return x - Math.floor(x);
-}
-
-function canCreateProceduralTexture(scene: Scene): boolean {
-  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
-    return false;
-  }
-  try {
-    const probe = document.createElement("canvas");
-    probe.width = 4;
-    probe.height = 4;
-    return probe.getContext("2d") !== null;
-  } catch {
-    return false;
-  }
 }
 
 function buildSoftMistTexture(scene: Scene, name: string): DynamicTexture {
@@ -677,7 +657,7 @@ export class HellbreakerVfx3d {
     );
 
     // Upgrade atmospheric mist & gun smoke with soft radial-alpha textures (zero hard card borders!)
-    if (canCreateProceduralTexture(scene)) {
+    if (canPaintTextures(scene)) {
       const mistTex = buildSoftMistTexture(scene, "hb-vfx-tex-mist");
       this.textures.push(mistTex);
       mistMat.emissiveTexture = mistTex;

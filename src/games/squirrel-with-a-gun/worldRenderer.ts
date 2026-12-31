@@ -22,6 +22,7 @@ import {
   type ConcurrentQueueHandle,
   type WideFovWarmupPose,
 } from "../../shared/babylonLoading.ts";
+import { clamp, createLcgRandom, lerp, wrapAngle } from "../../shared/gameMath.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import type { ModelCatalogLoadOptions } from "../../shared/modelCatalog.ts";
 import {
@@ -269,21 +270,6 @@ interface ParticleSlot {
   baseScale: number;
   age: number;
   lifetime: number;
-}
-
-function lerpNum(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function clampNum(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function wrapAngleRad(a: number): number {
-  let out = a;
-  while (out > Math.PI) out -= Math.PI * 2;
-  while (out < -Math.PI) out += Math.PI * 2;
-  return out;
 }
 
 function hexToColor3(hex: string): Color3 {
@@ -1098,11 +1084,7 @@ export class SquirrelWorldRenderer {
     // Distant lush green low-poly neighborhood treeline ring
     const distantTreeMat = this.createStageMat("sq-distant-trees-mat", hexToColor3("#3f8a36"));
     const treeMats: Matrix[] = [];
-    let seed = 424242;
-    const nextRand = (): number => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
+    const nextRand = createLcgRandom(424242);
     const ringDist = halfSize + 7.5;
     for (let pos = -halfSize - 8; pos <= halfSize + 8; pos += 5.4) {
       for (const [tx, tz] of [
@@ -1431,11 +1413,7 @@ export class SquirrelWorldRenderer {
       emissive: new Color3(0.62, 0.76, 0.92),
     });
     const puffMats: Matrix[] = [];
-    let seed = 918273;
-    const nextRand = (): number => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
+    const nextRand = createLcgRandom(918273);
     for (let i = 0; i < 42; i += 1) {
       const cx = (nextRand() - 0.5) * 124;
       const cz = (nextRand() - 0.5) * 124;
@@ -3829,8 +3807,8 @@ export class SquirrelWorldRenderer {
     const reloadSpin =
       p.reloadingTimer > 0 ? (1 - p.reloadingTimer / RELOAD_DURATION_SEC) * Math.PI * 2 : 0;
 
-    const aimPitchOffset = invert > 0.25 ? 0.04 : clampNum(-p.pitch * 0.72, -0.75, 0.75);
-    const gunSideOffset = lerpNum(0.095, 0.03, invert);
+    const aimPitchOffset = invert > 0.25 ? 0.04 : clamp(-p.pitch * 0.72, -0.75, 0.75);
+    const gunSideOffset = lerp(0.095, 0.03, invert);
     sq.gunMount.position.set(gunSideOffset, 0.055 + recoilFrac * 0.025, 0.148 - recoilFrac * 0.065);
     sq.gunMount.rotation.x =
       aimPitchOffset - recoilFrac * (invert > 0.25 ? 0.1 : 0.26) + reloadSpin;
@@ -3853,7 +3831,7 @@ export class SquirrelWorldRenderer {
       sq.body.position.y = 0.125 + Math.abs(scurry) * 0.018 * runFactor;
     }
     if (sq.head) {
-      sq.head.rotation.x = clampNum(-p.pitch * 0.35, -0.4, 0.35);
+      sq.head.rotation.x = clamp(-p.pitch * 0.35, -0.4, 0.35);
       sq.head.rotation.y = Math.sin(this.animClock * 2.2) * 0.08 * (1 - runFactor);
     }
     if (sq.tail) {
@@ -4268,7 +4246,7 @@ export class SquirrelWorldRenderer {
     tv.root.position.set(tank.x, tank.y, tank.z);
     tv.root.rotation.y = tank.hullYaw;
 
-    const relTurretYaw = wrapAngleRad(tank.turretYaw - tank.hullYaw);
+    const relTurretYaw = wrapAngle(tank.turretYaw - tank.hullYaw);
     // Exact left-handed Babylon sign so rear-hinged hatch swings UP & BACK (~106 deg)
     const hatchAngleX = -tank.hatchOpenBlend * 1.85;
 
@@ -4479,9 +4457,9 @@ export class SquirrelWorldRenderer {
     // 2. Dramatic close 3/4 front-side camera during Slow-Mo Takedown!
     const td = sim.activeTakedown;
     if (td) {
-      const progress = clampNum(td.elapsed / td.duration, 0, 1);
+      const progress = clamp(td.elapsed / td.duration, 0, 1);
       const camYaw = td.cameraYaw + progress * 0.16;
-      const dist = lerpNum(2.85, 2.55, Math.sin(progress * Math.PI));
+      const dist = lerp(2.85, 2.55, Math.sin(progress * Math.PI));
       const focusX = (p.x + td.targetX) * 0.5;
       const focusY = td.targetY + 1.08;
       const focusZ = (p.z + td.targetZ) * 0.5;

@@ -12,6 +12,7 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
+import { lookDirection, nextLcgState, randomFromLcg } from "../../shared/gameMath.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import {
   MAX_DEBRIS_PARTICLES,
@@ -21,7 +22,7 @@ import {
   VOXEL_SIZE,
 } from "./constants.ts";
 import type { TeardownModelCatalog } from "./modelCatalog.ts";
-import { getLookDirection, type TeardownSimulation } from "./simulation.ts";
+import { type TeardownSimulation } from "./simulation.ts";
 import type {
   HeistTargetState,
   PropaneTankState,
@@ -503,8 +504,8 @@ export class TeardownEntities3D {
   }
 
   private nextRand(): number {
-    this.rngState = (this.rngState * 1664525 + 1013904223) | 0;
-    return (this.rngState >>> 0) / 4294967296;
+    this.rngState = nextLcgState(this.rngState);
+    return randomFromLcg(this.rngState);
   }
 
   private buildToolViewmodels(): void {
@@ -1412,7 +1413,7 @@ export class TeardownEntities3D {
       if (this.toolFxAccum >= 0.05) {
         this.toolFxAccum = 0;
         const eye = sim.getPlayerEyePos();
-        const dir = getLookDirection(sim.player.yaw, sim.player.pitch);
+        const dir = lookDirection(sim.player.yaw, sim.player.pitch);
         if (sim.blowtorchActive) {
           this.spawnFxParticle(
             eye.x + dir.x * 1.35,

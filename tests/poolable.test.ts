@@ -9,6 +9,7 @@ import {
   isLiveActor,
   isLiveLabel,
   optimizeStaticActor,
+  parkPooledEntity,
   releaseEntity,
   unfreezeActors,
 } from "../src/shared/poolable.ts";
@@ -24,6 +25,30 @@ describe("shared poolable & pause-freeze helpers", () => {
   afterAll(() => {
     restoreCanvas();
   });
+
+  it("parks a live pooled entity once and never kills a standalone one", () => {
+    const pooled = new Actor();
+    const release = vi.fn(() => {
+      pooled.get(PoolableComponent).inPool = true;
+    });
+    pooled.addComponent(new PoolableComponent(release));
+    parkPooledEntity(pooled);
+    parkPooledEntity(pooled);
+    expect(release).toHaveBeenCalledTimes(1);
+
+    const standalone = new Actor();
+    parkPooledEntity(standalone);
+    expect(standalone.isKilled).toBe(false);
+
+    const killed = new Actor();
+    new Scene().add(killed);
+    const releaseKilled = vi.fn();
+    killed.addComponent(new PoolableComponent(releaseKilled));
+    killed.kill();
+    parkPooledEntity(killed);
+    expect(releaseKilled).not.toHaveBeenCalled();
+  });
+
   it("tracks pooled and standalone actors/labels accurately and releases idempotently", () => {
     const scene = new Scene();
     const actor = new Actor({ pos: vec(10, 20) });

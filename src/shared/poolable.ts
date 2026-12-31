@@ -52,6 +52,13 @@ export function releaseEntity(entity: Entity): void {
   }
 }
 
+/** Returns a live pooled entity to its free-list, and leaves every other entity alone. */
+export function parkPooledEntity(entity: Entity): void {
+  if (!entity.isKilled && entity.has(PoolableComponent)) {
+    releaseEntity(entity);
+  }
+}
+
 export interface SavedMotion {
   readonly vx: number;
   readonly vy: number;

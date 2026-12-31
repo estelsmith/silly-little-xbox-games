@@ -1,4 +1,5 @@
 import { Actor, FontCache, Scene, type Engine, type System } from "excalibur";
+import { advanceActorMotion, setCanvasCursor, shakeCameraAround } from "../../../shared/scene2d.ts";
 import type { GameContext } from "../../../shared/types.ts";
 import { HighwayAudioEngine } from "../audio/highwayAudio.ts";
 import type { RoadHazardKind } from "../components/hazardComponent.ts";
@@ -273,7 +274,7 @@ export class HighwayInterceptorScene extends Scene {
     this.state.persistRecords();
     this.camera.clearAllStrategies();
     this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
-    this.setCanvasCursor("default");
+    setCanvasCursor(this.engine, "default");
   }
 
   override onPreUpdate(): void {
@@ -459,14 +460,7 @@ export class HighwayInterceptorScene extends Scene {
       system.onUpdate(dtMs);
     }
     // Advance projectile velocities during deterministic stepFrame
-    const dtSec = dtMs / 1000;
-    for (const entity of this.world.entityManager.entities) {
-      if (!(entity instanceof Actor) || !isLiveActor(entity)) continue;
-      if (entity.vel.x !== 0 || entity.vel.y !== 0) {
-        entity.pos.x += entity.vel.x * dtSec;
-        entity.pos.y += entity.vel.y * dtSec;
-      }
-    }
+    advanceActorMotion(this.world.entityManager.entities, dtMs / 1000);
 
     this.state.isSimFrozen = prevFrozen;
     this.state.isDebugPanelPaused = prevDebugPaused;
@@ -541,27 +535,20 @@ export class HighwayInterceptorScene extends Scene {
   }
 
   private applyCameraShake(): void {
-    if (this.state.screenShakeSec > 0 && this.state.screenShakeMagnitude > 0) {
-      const mag = this.state.screenShakeMagnitude;
-      const ox = (Math.random() * 2 - 1) * mag;
-      const oy = (Math.random() * 2 - 1) * mag;
-      this.camera.pos.setTo(HIGHWAY_WIDTH / 2 + ox, HIGHWAY_HEIGHT / 2 + oy);
-    } else {
-      this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
-    }
-  }
-
-  private setCanvasCursor(cursor: "none" | "default"): void {
-    const engine = this.engine as Engine | undefined;
-    if (engine) {
-      engine.canvas.style.cursor = cursor;
-    }
+    const { screenShakeMagnitude, screenShakeSec } = this.state;
+    shakeCameraAround(
+      this.camera,
+      HIGHWAY_WIDTH / 2,
+      HIGHWAY_HEIGHT / 2,
+      screenShakeMagnitude,
+      screenShakeSec,
+    );
   }
 
   private syncCanvasCursor(): void {
     const showCursor =
       this.state.isPaused || this.state.isGameOver || this.state.isDebugPanelPaused;
-    this.setCanvasCursor(showCursor ? "default" : "none");
+    setCanvasCursor(this.engine, showCursor ? "default" : "none");
   }
 
   private syncAudioPlayback(): void {

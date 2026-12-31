@@ -1,4 +1,5 @@
 /** A gun duel with one rival raft, including its twists. */
+import { nextRandom } from "../../../shared/gameMath.ts";
 import {
   BOARDER_SLOTS,
   DANGER_DAMAGE,
@@ -39,7 +40,7 @@ import type {
 } from "../contracts.ts";
 import { countBoarders, createBoarderSlots, spawnBoarders, stepBoarders } from "./boarding.ts";
 import { partWorks } from "./raft.ts";
-import { nextRandom, randomBetween } from "./rng.ts";
+import { randomBetween } from "./rng.ts";
 import { createShotSlots, fireRivalShot, stepGuns, stepShots } from "./shots.ts";
 
 export { flightSeconds, gunMuzzle, solveLaunchDeg } from "./ballistics.ts";

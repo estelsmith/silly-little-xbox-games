@@ -1,3 +1,4 @@
+import { nextLcgState, randomFromLcg } from "../../shared/gameMath.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import {
@@ -617,8 +618,8 @@ export class ScheduleOneSimulation {
   }
 
   private nextRandom(): number {
-    this.rngState = (Math.imul(this.rngState, 1664525) + 1013904223) >>> 0;
-    return this.rngState / 0x100000000;
+    this.rngState = nextLcgState(this.rngState);
+    return randomFromLcg(this.rngState);
   }
 
   private allocId(prefix: string): string {

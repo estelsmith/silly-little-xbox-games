@@ -12,6 +12,7 @@ import {
   type Graphic,
   type Scene,
 } from "excalibur";
+import { clamp01Finite } from "../../shared/gameMath.ts";
 import {
   PoolableComponent,
   detachNonLabelGraphics,
@@ -408,10 +409,6 @@ interface PixelStarburstSlot {
   radiusEnd: number;
   ageSec: number;
   durationSec: number;
-}
-
-function clampUnit(value: number, fallback = 0): number {
-  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
 }
 
 function stripUnusedActorComponents(actor: Actor): void {
@@ -1950,7 +1947,7 @@ export class PixelVfxEngine {
       if (!light.active) {
         continue;
       }
-      const frac = clampUnit(light.remainingSec / light.durationSec, 0);
+      const frac = clamp01Finite(light.remainingSec / light.durationSec, 0);
       const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(frac * FADE_STEPS)));
       const ramp = light.isBlast
         ? MUZZLE_LIGHT_BLAST[light.palette]
@@ -1967,7 +1964,7 @@ export class PixelVfxEngine {
       if (!scorch.active) {
         continue;
       }
-      const inv = 1 - clampUnit(scorch.ageSec / SCORCH_GLOW_DURATION_SEC, 1);
+      const inv = 1 - clamp01Finite(scorch.ageSec / SCORCH_GLOW_DURATION_SEC, 1);
       const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(inv * FADE_STEPS)));
       const ember = SCORCH_EMBER_COLORS[stepIdx];
       const core = SCORCH_CORE_COLORS[stepIdx];
@@ -2029,7 +2026,7 @@ export class PixelVfxEngine {
       const r = hazard.radius;
       if (hazard.kind === "fire") {
         if (hazard.timerSec < FIRE_IGNITE_DELAY_SEC) {
-          const prog = clampUnit(hazard.timerSec / FIRE_IGNITE_DELAY_SEC);
+          const prog = clamp01Finite(hazard.timerSec / FIRE_IGNITE_DELAY_SEC);
           const ringR = r * (0.45 + 0.55 * prog);
           this.drawPixelRing(
             ctx,
@@ -2145,8 +2142,8 @@ export class PixelVfxEngine {
       if (!puff.active || puff.delaySec > 0) {
         continue;
       }
-      const frac = clampUnit(puff.ageSec / puff.durationSec, 1);
-      const fade = frac < 0.58 ? 1 : clampUnit(1 - (frac - 0.58) / 0.42, 0);
+      const frac = clamp01Finite(puff.ageSec / puff.durationSec, 1);
+      const fade = frac < 0.58 ? 1 : clamp01Finite(1 - (frac - 0.58) / 0.42, 0);
       const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(fade * FADE_STEPS)));
       const sz = Math.max(4, Math.round(puff.sizeStart + (puff.sizeEnd - puff.sizeStart) * frac));
       const half = sz >> 1;
@@ -2216,7 +2213,7 @@ export class PixelVfxEngine {
       if (!sw.active) {
         continue;
       }
-      const t = clampUnit(sw.ageSec / SHOCKWAVE_DURATION_SEC, 1);
+      const t = clamp01Finite(sw.ageSec / SHOCKWAVE_DURATION_SEC, 1);
       const invT = 1 - t;
       const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(invT * FADE_STEPS)));
       const streakOrange = BLAST_STREAK_ORANGE_COLORS[stepIdx];
@@ -2242,7 +2239,7 @@ export class PixelVfxEngine {
         }
       }
       if (sw.ageSec <= 0.062) {
-        const flashFrac = 1 - clampUnit(sw.ageSec / 0.062, 1);
+        const flashFrac = 1 - clamp01Finite(sw.ageSec / 0.062, 1);
         const wStep = Math.max(0, Math.min(FADE_STEPS, Math.round(flashFrac * FADE_STEPS)));
         const white = SHOCKWAVE_WHITE_COLORS[wStep];
         if (white) {
@@ -2261,7 +2258,7 @@ export class PixelVfxEngine {
       if (!star.active) {
         continue;
       }
-      const frac = clampUnit(star.ageSec / star.durationSec, 1);
+      const frac = clamp01Finite(star.ageSec / star.durationSec, 1);
       const inv = 1 - frac;
       const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(inv * FADE_STEPS)));
       const r = star.radiusStart + (star.radiusEnd - star.radiusStart) * frac;
@@ -2291,8 +2288,8 @@ export class PixelVfxEngine {
       if (!d.active) {
         continue;
       }
-      const frac = clampUnit(d.ageSec / d.durationSec, 1);
-      const inv = frac < 0.55 ? 1 : clampUnit(1 - (frac - 0.55) / 0.45, 0);
+      const frac = clamp01Finite(d.ageSec / d.durationSec, 1);
+      const inv = frac < 0.55 ? 1 : clamp01Finite(1 - (frac - 0.55) / 0.45, 0);
       const stepIdx = Math.max(0, Math.min(FADE_STEPS, Math.round(inv * FADE_STEPS)));
       const color = DEBRIS_COLORS[d.kind][stepIdx];
       if (!color) {
@@ -2756,7 +2753,7 @@ export class PixelVfxEngine {
   }
 
   private syncSpriteSlotVisual(slot: SpriteVfxSlot): void {
-    const frac = clampUnit(slot.ageSec / slot.durationSec, 0);
+    const frac = clamp01Finite(slot.ageSec / slot.durationSec, 0);
     const frameIdx = Math.min(slot.frames.length - 1, Math.floor(frac * slot.frames.length));
     const frame = slot.frames[frameIdx] ?? slot.frames[0] ?? "spark-0";
 
@@ -2831,7 +2828,7 @@ export class PixelVfxEngine {
         const tileCount = Math.min(tpl.length, maxTilesPerHazard);
         const igniteScale =
           hazard.kind === "fire" && hazard.timerSec < FIRE_IGNITE_DELAY_SEC
-            ? 0.45 + 0.55 * clampUnit(hazard.timerSec / FIRE_IGNITE_DELAY_SEC)
+            ? 0.45 + 0.55 * clamp01Finite(hazard.timerSec / FIRE_IGNITE_DELAY_SEC)
             : 1;
         const breath =
           hazard.kind === "fire"
@@ -2839,7 +2836,7 @@ export class PixelVfxEngine {
             : 1 + Math.sin(t * 4.5 + hazard.id) * 0.025;
         const baseScale = Math.max(0.8, (hazard.radius / 15.5) * igniteScale * breath);
         const remainingFrac =
-          hazard.durationSec > 0 ? clampUnit(1 - hazard.timerSec / hazard.durationSec, 1) : 1;
+          hazard.durationSec > 0 ? clamp01Finite(1 - hazard.timerSec / hazard.durationSec, 1) : 1;
         const opacity = remainingFrac < 0.14 ? Math.max(0.25, remainingFrac / 0.14) : 0.94;
 
         for (let i = 0; i < tileCount && used < GOOP_POOL_MAX; i += 1) {

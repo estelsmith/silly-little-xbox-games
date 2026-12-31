@@ -1,6 +1,10 @@
 import type { Actor } from "excalibur";
 import type { GameDebugHandle } from "../../../shared/debug.ts";
 import { isLiveActor } from "../../../shared/poolable.ts";
+import {
+  createMatchDebugControls,
+  createSimulationDebugControls,
+} from "../../../shared/scene2d.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
 import {
   ALL_CIVILIAN_ARCHETYPES,
@@ -89,32 +93,7 @@ export function createHighwayDebugHandle(bridge: HighwayDebugSceneBridge): GameD
       };
     },
     controls: [
-      {
-        kind: "toggle",
-        id: "freezeSim",
-        label: "Freeze Simulation (no Pause UI)",
-        get: () => bridge.state.isSimFrozen,
-        set: (value) => {
-          bridge.setSimFrozen(value);
-        },
-      },
-      {
-        kind: "action",
-        id: "stepFrame",
-        label: "Step 1 Frame (16ms)",
-        run: () => {
-          bridge.stepSimulationFrame(16);
-        },
-      },
-      {
-        kind: "toggle",
-        id: "godMode",
-        label: "God Mode (Invincible)",
-        get: () => bridge.state.isGodMode,
-        set: (value) => {
-          bridge.state.isGodMode = value;
-        },
-      },
+      ...createSimulationDebugControls(bridge),
       {
         kind: "number",
         id: "hp",
@@ -251,32 +230,7 @@ export function createHighwayDebugHandle(bridge: HighwayDebugSceneBridge): GameD
           bridge.clearTraffic();
         },
       },
-      {
-        kind: "action",
-        id: "togglePause",
-        label: "Toggle Pause Screen",
-        run: () => {
-          if (!bridge.state.isGameOver) {
-            bridge.setPaused(!bridge.state.isPaused);
-          }
-        },
-      },
-      {
-        kind: "action",
-        id: "triggerGameOver",
-        label: "Trigger Game Over",
-        run: () => {
-          bridge.triggerGameOver();
-        },
-      },
-      {
-        kind: "action",
-        id: "resetMatch",
-        label: "Reset Run",
-        run: () => {
-          bridge.restartMatch();
-        },
-      },
+      ...createMatchDebugControls(bridge, "Reset Run"),
     ],
     actions: {
       setPlayerPos: (x: unknown, y: unknown) => {

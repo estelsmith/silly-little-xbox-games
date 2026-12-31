@@ -1,5 +1,6 @@
 /** What the debug panel and the browser tests may see and do. */
 import type { GameDebugHandle } from "../../../shared/debug.ts";
+import { isFiniteNumber } from "../../../shared/gameMath.ts";
 import { DIFFICULTY, PART_ORDER, REGION_COLUMNS, WHISTLE_MULT } from "../config.ts";
 import type {
   DeviceKind,
@@ -61,10 +62,6 @@ function asArgs(value: unknown): Args | null {
 
 function isWhole(value: unknown, least: number, most: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= least && value <= most;
-}
-
-function isNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
 }
 
 function isOneOf<T extends string>(value: unknown, options: readonly T[]): value is T {
@@ -391,7 +388,7 @@ export function createTidewrackDebugHandle(bridge: TidewrackDebugBridge): GameDe
         }),
       damagePart: (index, hp) =>
         isWhole(index, 0, MOST) &&
-        isNumber(hp) &&
+        isFiniteNumber(hp) &&
         hp > 0 &&
         bridge.change(({ run }, out) => {
           const part = run.raft.parts[index];
@@ -402,7 +399,7 @@ export function createTidewrackDebugHandle(bridge: TidewrackDebugBridge): GameDe
           return true;
         }),
       setNerve: (nerve) =>
-        isNumber(nerve) &&
+        isFiniteNumber(nerve) &&
         bridge.change(({ duel }) => {
           if (!duel) {
             return false;

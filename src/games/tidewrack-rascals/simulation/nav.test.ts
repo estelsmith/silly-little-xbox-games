@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { nextRandom } from "../../../shared/gameMath.ts";
 import {
   CAPTAIN_CLAMBER_FACTOR,
   CAPTAIN_DROP_FACTOR,
@@ -41,7 +42,7 @@ import {
   removePart,
   validateParts,
 } from "./raft.ts";
-import { nextRandom, pickOne, randomInt } from "./rng.ts";
+import { pickOne, randomInt } from "./rng.ts";
 
 type Layout = readonly (readonly [PartKind, number, number])[];
 

@@ -1,3 +1,4 @@
+import { clampFinite, createLcgRandom, nextLcgState, randomFromLcg } from "./gameMath.ts";
 import { disconnectOnEnded } from "./audio.ts";
 
 export type AudioClipKind = "sfx" | "loop" | "music" | "ambience" | "ir";
@@ -178,13 +179,6 @@ function createSoftClipCurve(ceiling: number): Float32Array<ArrayBuffer> {
   return curve;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.max(min, Math.min(max, value));
-}
-
 function setParamValue(param: AudioParam, value: number, now: number): void {
   if (typeof param.setValueAtTime === "function") {
     param.setValueAtTime(value, now);
@@ -250,11 +244,7 @@ function synthesizeCompactImpulseResponse(ctx: AudioContext): AudioBuffer | null
 
   // Deterministic LCG PRNG for smooth, spike-free diffuse velvet-noise outdoor ambience tail.
   // Avoids isolated Dirac early-reflection spikes that cause metallic comb-filter slapback.
-  let seed = 0x51a7c3d9;
-  const nextUnit = (): number => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed / 0x100000000;
-  };
+  const nextUnit = createLcgRandom(0x51a7c3d9);
 
   const attackSamples = Math.max(1, Math.floor(sampleRate * 0.018));
   const gridSize = Math.max(1, Math.round(sampleRate * 0.00025));
@@ -367,11 +357,11 @@ export class SoundBank {
   constructor(assets: readonly CompiledAudioAsset[], options: SoundBankOptions = {}) {
     this.assets = assets;
     this.loader = options.loader ?? defaultBufferDecoder;
-    this.masterGainTarget = clamp(options.masterGain ?? 1, 0, 2);
-    this.sfxGainTarget = clamp(options.sfxGain ?? 1, 0, 2);
-    this.ambienceGainTarget = clamp(options.ambienceGain ?? 1, 0, 2);
-    this.musicGainTarget = clamp(options.musicGain ?? 0.7, 0, 2);
-    this.reverbWetTarget = clamp(options.reverbWet ?? 0.18, 0, 1);
+    this.masterGainTarget = clampFinite(options.masterGain ?? 1, 0, 2);
+    this.sfxGainTarget = clampFinite(options.sfxGain ?? 1, 0, 2);
+    this.ambienceGainTarget = clampFinite(options.ambienceGain ?? 1, 0, 2);
+    this.musicGainTarget = clampFinite(options.musicGain ?? 0.7, 0, 2);
+    this.reverbWetTarget = clampFinite(options.reverbWet ?? 0.18, 0, 1);
     this.reverbIrClipId = options.reverbIrClipId;
     this.enableCompressor = options.enableCompressor ?? true;
     this.limiter =
@@ -877,17 +867,17 @@ export class SoundBank {
       const offset = DETERMINISTIC_JITTER_STEPS[jitterIdx] ?? 0;
       playbackRate += offset * options.rateJitter;
     }
-    setParamValue(source.playbackRate, clamp(playbackRate, 0.25, 4), now);
+    setParamValue(source.playbackRate, clampFinite(playbackRate, 0.25, 4), now);
 
     const detuneParam = (source as { readonly detune?: AudioParam }).detune;
     if (options.detuneCents !== undefined && detuneParam) {
-      setParamValue(detuneParam, clamp(options.detuneCents, -2400, 2400), now);
+      setParamValue(detuneParam, clampFinite(options.detuneCents, -2400, 2400), now);
     }
 
     const gainNode = ctx.createGain();
     const jitterDb = this.shuffleVariation ? (options.gainJitterDb ?? 0) : 0;
     const levelJitter = jitterDb > 0 ? dbToGain((this.nextRandom() * 2 - 1) * jitterDb) : 1;
-    const targetGain = clamp(asset.gain * (options.gain ?? 1) * levelJitter, 0, 4);
+    const targetGain = clampFinite(asset.gain * (options.gain ?? 1) * levelJitter, 0, 4);
     setParamValue(gainNode.gain, targetGain, now);
 
     const ownedNodes: AudioNode[] = [source, gainNode];
@@ -898,7 +888,7 @@ export class SoundBank {
     ) {
       const filter = ctx.createBiquadFilter();
       filter.type = "lowpass";
-      setParamValue(filter.frequency, clamp(options.lowpassHz, 80, OPEN_LOWPASS_HZ), now);
+      setParamValue(filter.frequency, clampFinite(options.lowpassHz, 80, OPEN_LOWPASS_HZ), now);
       source.connect(filter);
       filter.connect(gainNode);
       ownedNodes.push(filter);
@@ -913,7 +903,7 @@ export class SoundBank {
       typeof ctx.createStereoPanner === "function"
     ) {
       const panner = ctx.createStereoPanner();
-      setParamValue(panner.pan, clamp(options.pan, -1, 1), now);
+      setParamValue(panner.pan, clampFinite(options.pan, -1, 1), now);
       gainNode.connect(panner);
       outputNode = panner;
       ownedNodes.push(panner);
@@ -923,17 +913,17 @@ export class SoundBank {
 
     if (options.sendToReverb !== undefined && options.sendToReverb > 0 && this.reverbSend) {
       const sendGain = ctx.createGain();
-      setParamValue(sendGain.gain, clamp(options.sendToReverb, 0, 1), now);
+      setParamValue(sendGain.gain, clampFinite(options.sendToReverb, 0, 1), now);
       outputNode.connect(sendGain);
       sendGain.connect(this.reverbSend);
       ownedNodes.push(sendGain);
     }
 
     if (options.duckMusic !== undefined && options.duckMusic > 0 && this.musicDuckGain) {
-      const duckAmount = clamp(options.duckMusic, 0, 0.85);
+      const duckAmount = clampFinite(options.duckMusic, 0, 0.85);
       const duckLevel = Math.max(0.15, 1 - duckAmount);
       const duckParam = this.musicDuckGain.gain;
-      const releaseSec = clamp(buffer.duration * 0.7, 0.18, 0.65);
+      const releaseSec = clampFinite(buffer.duration * 0.7, 0.18, 0.65);
       rampParamLinear(duckParam, duckLevel, now, 0.03);
       if (typeof duckParam.linearRampToValueAtTime === "function") {
         duckParam.linearRampToValueAtTime(1, now + 0.03 + releaseSec);
@@ -982,8 +972,8 @@ export class SoundBank {
   }
 
   private nextRandom(): number {
-    this.randomState = (Math.imul(this.randomState, 1664525) + 1013904223) >>> 0;
-    return this.randomState / 0x100000000;
+    this.randomState = nextLcgState(this.randomState);
+    return randomFromLcg(this.randomState);
   }
 
   /** Takes left to play, next one last: every take once per bag, never the same take twice in a row. */
@@ -1105,7 +1095,7 @@ export class SoundBank {
     }
 
     const now = ctx.currentTime;
-    const targetGain = clamp(asset.gain, 0, 4);
+    const targetGain = clampFinite(asset.gain, 0, 4);
     if (this.resumeMusic) {
       for (const fading of this.fadingMusic) {
         if (fading.clipId === clipId) {
@@ -1195,7 +1185,11 @@ export class SoundBank {
       if (typeof ctx.createBiquadFilter === "function") {
         filterNode = ctx.createBiquadFilter();
         filterNode.type = "lowpass";
-        setParamValue(filterNode.frequency, clamp(options.lowpassHz ?? 20000, 80, 20000), now);
+        setParamValue(
+          filterNode.frequency,
+          clampFinite(options.lowpassHz ?? 20000, 80, 20000),
+          now,
+        );
         source.connect(filterNode);
         filterNode.connect(gainNode);
       } else {
@@ -1232,14 +1226,14 @@ export class SoundBank {
       }
     }
 
-    const targetGain = clamp(asset.gain * options.gain, 0, 4);
+    const targetGain = clampFinite(asset.gain * options.gain, 0, 4);
     if (!(Math.abs(targetGain - track.lastTargetGain) < LOOP_GAIN_EPSILON)) {
       track.lastTargetGain = targetGain;
       rampParamLinear(track.gainNode.gain, targetGain, now, fadeSec);
     }
 
     if (options.playbackRate !== undefined) {
-      const clampedRate = clamp(options.playbackRate, 0.25, 4);
+      const clampedRate = clampFinite(options.playbackRate, 0.25, 4);
       if (!(Math.abs(clampedRate - track.lastPlaybackRate) < LOOP_RATE_EPSILON)) {
         track.lastPlaybackRate = clampedRate;
         rampParamLinear(track.source.playbackRate, clampedRate, now, fadeSec);
@@ -1247,7 +1241,7 @@ export class SoundBank {
     }
 
     if (options.lowpassHz !== undefined && track.filterNode) {
-      const clampedHz = clamp(options.lowpassHz, 80, 20000);
+      const clampedHz = clampFinite(options.lowpassHz, 80, 20000);
       if (!(Math.abs(clampedHz - track.lastLowpassHz) < LOOP_LOWPASS_EPSILON)) {
         track.lastLowpassHz = clampedHz;
         rampParamLinear(track.filterNode.frequency, clampedHz, now, fadeSec);
@@ -1272,7 +1266,7 @@ export class SoundBank {
   }
 
   setMasterLowpassHz(hz: number, rampSeconds = 0.16): void {
-    const clampedHz = clamp(hz, 120, 20000);
+    const clampedHz = clampFinite(hz, 120, 20000);
     this.masterLowpassTargetHz = clampedHz;
     const ctx = this.ctx;
     if (!ctx || ctx.state !== "running" || !this.masterLowpass) {
@@ -1288,19 +1282,19 @@ export class SoundBank {
 
   setBusVolumes(volumes: BusVolumeOptions): void {
     if (volumes.master !== undefined) {
-      this.masterGainTarget = clamp(volumes.master, 0, 2);
+      this.masterGainTarget = clampFinite(volumes.master, 0, 2);
     }
     if (volumes.sfx !== undefined) {
-      this.sfxGainTarget = clamp(volumes.sfx, 0, 2);
+      this.sfxGainTarget = clampFinite(volumes.sfx, 0, 2);
     }
     if (volumes.ambience !== undefined) {
-      this.ambienceGainTarget = clamp(volumes.ambience, 0, 2);
+      this.ambienceGainTarget = clampFinite(volumes.ambience, 0, 2);
     }
     if (volumes.music !== undefined) {
-      this.musicGainTarget = clamp(volumes.music, 0, 2);
+      this.musicGainTarget = clampFinite(volumes.music, 0, 2);
     }
     if (volumes.reverbWet !== undefined) {
-      this.reverbWetTarget = clamp(volumes.reverbWet, 0, 1);
+      this.reverbWetTarget = clampFinite(volumes.reverbWet, 0, 1);
     }
 
     const ctx = this.ctx;

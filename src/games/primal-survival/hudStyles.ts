@@ -1,9 +1,9 @@
+import { createKeycapFactory, createSvgElement } from "../../shared/hudDom.ts";
 import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
 import type { CraftRecipeId, ToolTierId } from "./types.ts";
 
 export const LOGICAL_W = 1280;
 export const LOGICAL_H = 720;
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 export type VitalKey = "xp" | "weight" | "oxygen" | "water" | "food" | "stamina" | "health";
 export type StatusIconKey =
@@ -308,28 +308,7 @@ export const RECIPE_ICON_META: Readonly<
 const HEX_GRID_BG =
   "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='24' viewBox='0 0 28 24'%3E%3Cpath d='M7 0L14 4V12L7 16L0 12V4Z M21 12L28 16V24L21 28L14 24V16Z' fill='none' stroke='%234fe8ff' stroke-opacity='0.085' stroke-width='0.9'/%3E%3C/svg%3E\")";
 
-export function clamp01(value: number): number {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
-  return Math.max(0, Math.min(1, value));
-}
-
-export function createKeycap(doc: Document, label: string, inline = false): HTMLSpanElement {
-  const el = doc.createElement("span");
-  el.className = inline ? "primal-keycap inline" : "primal-keycap";
-  el.textContent = label;
-  return el;
-}
-
-export type SvgTagName = "svg" | "path" | "polygon" | "polyline" | "circle" | "rect" | "line" | "g";
-
-export function createSvgElement(doc: Document, tag: SvgTagName): Element {
-  if (typeof doc.createElementNS === "function") {
-    return doc.createElementNS(SVG_NS, tag);
-  }
-  return doc.createElement("span");
-}
+export const createKeycap = createKeycapFactory("primal-keycap");
 
 export function buildIconSvg(
   doc: Document,

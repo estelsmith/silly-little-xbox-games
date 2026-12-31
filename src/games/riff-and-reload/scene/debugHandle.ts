@@ -4,6 +4,10 @@ import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
 import { isLiveActor } from "../../../shared/poolable.ts";
+import {
+  createMatchDebugControls,
+  createSimulationDebugControls,
+} from "../../../shared/scene2d.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ALL_WEAPON_IDS,
@@ -138,32 +142,7 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
           bridge.startFromLobby();
         },
       },
-      {
-        kind: "toggle",
-        id: "freezeSim",
-        label: "Freeze Simulation (no Pause UI)",
-        get: () => bridge.state.isSimFrozen,
-        set: (value) => {
-          bridge.setSimFrozen(value);
-        },
-      },
-      {
-        kind: "action",
-        id: "stepFrame",
-        label: "Step 1 Frame (16ms)",
-        run: () => {
-          bridge.stepSimulationFrame(16);
-        },
-      },
-      {
-        kind: "toggle",
-        id: "godMode",
-        label: "God Mode (Invincible)",
-        get: () => bridge.state.isGodMode,
-        set: (value) => {
-          bridge.state.isGodMode = value;
-        },
-      },
+      ...createSimulationDebugControls(bridge),
       {
         kind: "number",
         id: "hp",
@@ -418,32 +397,7 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
           bridge.clearEnemiesAndBullets();
         },
       },
-      {
-        kind: "action",
-        id: "togglePause",
-        label: "Toggle Pause Screen",
-        run: () => {
-          if (!bridge.state.isGameOver) {
-            bridge.setPaused(!bridge.state.isPaused);
-          }
-        },
-      },
-      {
-        kind: "action",
-        id: "triggerGameOver",
-        label: "Trigger Game Over",
-        run: () => {
-          bridge.triggerGameOver();
-        },
-      },
-      {
-        kind: "action",
-        id: "resetMatch",
-        label: "Reset Match",
-        run: () => {
-          bridge.restartMatch();
-        },
-      },
+      ...createMatchDebugControls(bridge, "Reset Match"),
     ],
     actions: {
       spawnEnemy: (archetype: unknown, x?: unknown, y?: unknown) => {

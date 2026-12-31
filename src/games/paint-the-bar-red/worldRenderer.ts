@@ -31,6 +31,8 @@ import {
   type ConcurrentQueueHandle,
   type WideFovWarmupPose,
 } from "../../shared/babylonLoading.ts";
+import { canPaintTextures } from "../../shared/babylonSceneUtils.ts";
+import { clamp01, lerp, smoothstep01 } from "../../shared/gameMath.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import {
   getFloorHeightAt,
@@ -572,35 +574,8 @@ const FP_WEAPON_TRANSFORMS: Readonly<Record<PickupWeaponId, FpWeaponTransform>> 
   },
 };
 
-function lerpNum(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function clamp01(v: number): number {
-  return Math.max(0, Math.min(1, v));
-}
-
-function smoothstep01(t: number): number {
-  const c = clamp01(t);
-  return c * c * (3 - 2 * c);
-}
-
 function isFirearmWeapon(weaponId: WeaponId): boolean {
   return weaponId === "shotgun" || weaponId === "pistol";
-}
-
-function canCreateDynamicTexture(scene: Scene): boolean {
-  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
-    return false;
-  }
-  try {
-    const probe = document.createElement("canvas");
-    probe.width = 4;
-    probe.height = 4;
-    return probe.getContext("2d") !== null;
-  } catch {
-    return false;
-  }
 }
 
 function getEnvShadowCasters(env: ShadowAwareEnvironment | null): readonly AbstractMesh[] {
@@ -791,14 +766,14 @@ function createProceduralEnvironmentCube(scene: Scene, levelId: LevelId): RawCub
         let b: number;
         if (dy >= 0) {
           const t = Math.pow(dy, 0.72);
-          r = lerpNum(wall[0] ?? 100, sky[0] ?? 200, t);
-          g = lerpNum(wall[1] ?? 100, sky[1] ?? 200, t);
-          b = lerpNum(wall[2] ?? 100, sky[2] ?? 200, t);
+          r = lerp(wall[0] ?? 100, sky[0] ?? 200, t);
+          g = lerp(wall[1] ?? 100, sky[1] ?? 200, t);
+          b = lerp(wall[2] ?? 100, sky[2] ?? 200, t);
         } else {
           const t = Math.pow(-dy, 0.75);
-          r = lerpNum(wall[0] ?? 100, ground[0] ?? 60, t);
-          g = lerpNum(wall[1] ?? 100, ground[1] ?? 60, t);
-          b = lerpNum(wall[2] ?? 100, ground[2] ?? 60, t);
+          r = lerp(wall[0] ?? 100, ground[0] ?? 60, t);
+          g = lerp(wall[1] ?? 100, ground[1] ?? 60, t);
+          b = lerp(wall[2] ?? 100, ground[2] ?? 60, t);
         }
 
         // Crisp overhead & accent specular light panels (drive metallic gleams!)
@@ -1798,7 +1773,7 @@ export class BarWorldRenderer {
       return;
     }
     this.vfxTexturesInitialized = true;
-    const hasDynamicTex = canCreateDynamicTexture(this.scene);
+    const hasDynamicTex = canPaintTextures(this.scene);
 
     if (hasDynamicTex) {
       this.contactShadowTexture = createContactShadowTexture(this.scene);
@@ -2653,9 +2628,9 @@ export class BarWorldRenderer {
         }
       }
       this.fpSkinMat.diffuseColor.set(
-        lerpNum(this.fpBaseSkinColor.r, 0.72, clampedBlood * 0.35),
-        lerpNum(this.fpBaseSkinColor.g, 0.22, clampedBlood * 0.45),
-        lerpNum(this.fpBaseSkinColor.b, 0.18, clampedBlood * 0.45),
+        lerp(this.fpBaseSkinColor.r, 0.72, clampedBlood * 0.35),
+        lerp(this.fpBaseSkinColor.g, 0.22, clampedBlood * 0.45),
+        lerp(this.fpBaseSkinColor.b, 0.18, clampedBlood * 0.45),
       );
     } else if (snapshot.berserkActive) {
       for (const patch of this.fpBloodKnuckleMeshes) {
@@ -2807,54 +2782,54 @@ export class BarWorldRenderer {
             : !isHeavy && comboStep % 3 === 1;
           if (leftStrike) {
             if (snapshot.berserkActive) {
-              lx = lerpNum(-0.28, -0.12, punchArc);
-              ly = lerpNum(-0.22, -0.09, punchArc);
-              lz = lerpNum(0.44, 0.68, punchArc);
-              lRotX = lerpNum(-0.14, 0.04, punchArc);
-              lRotY = lerpNum(0.2, 0.06, punchArc);
-              lRotZ = lerpNum(-0.14, -0.26, punchArc);
+              lx = lerp(-0.28, -0.12, punchArc);
+              ly = lerp(-0.22, -0.09, punchArc);
+              lz = lerp(0.44, 0.68, punchArc);
+              lRotX = lerp(-0.14, 0.04, punchArc);
+              lRotY = lerp(0.2, 0.06, punchArc);
+              lRotZ = lerp(-0.14, -0.26, punchArc);
             } else {
-              lx = lerpNum(-0.25, -0.05, punchArc);
-              ly = lerpNum(-0.22, -0.09, punchArc);
-              lz = lerpNum(0.43, 0.78, punchArc);
-              lRotX = lerpNum(-0.16, 0.06, punchArc);
-              lRotY = lerpNum(0.24, -0.14, punchArc);
-              lRotZ = lerpNum(-0.16, -0.58, punchArc);
+              lx = lerp(-0.25, -0.05, punchArc);
+              ly = lerp(-0.22, -0.09, punchArc);
+              lz = lerp(0.43, 0.78, punchArc);
+              lRotX = lerp(-0.16, 0.06, punchArc);
+              lRotY = lerp(0.24, -0.14, punchArc);
+              lRotZ = lerp(-0.16, -0.58, punchArc);
             }
           } else if (snapshot.berserkActive) {
-            rx = lerpNum(0.28, 0.12, punchArc);
-            ry = lerpNum(-0.22, -0.09, punchArc);
-            rz = lerpNum(0.44, 0.68, punchArc);
-            rRotX = lerpNum(-0.14, 0.04, punchArc);
-            rRotY = lerpNum(-0.2, -0.06, punchArc);
-            rRotZ = lerpNum(0.14, 0.26, punchArc);
+            rx = lerp(0.28, 0.12, punchArc);
+            ry = lerp(-0.22, -0.09, punchArc);
+            rz = lerp(0.44, 0.68, punchArc);
+            rRotX = lerp(-0.14, 0.04, punchArc);
+            rRotY = lerp(-0.2, -0.06, punchArc);
+            rRotZ = lerp(0.14, 0.26, punchArc);
           } else {
             const boost = isHeavy ? 1.18 : 1.0;
-            rx = lerpNum(0.27, -0.05, punchArc);
-            ry = lerpNum(-0.27, -0.1, punchArc);
-            rz = lerpNum(0.39, 0.76 * boost, punchArc);
-            rRotX = lerpNum(-0.18, 0.14, punchArc);
-            rRotY = lerpNum(-0.22, 0.38, punchArc);
-            rRotZ = lerpNum(0.16, 0.78, punchArc);
+            rx = lerp(0.27, -0.05, punchArc);
+            ry = lerp(-0.27, -0.1, punchArc);
+            rz = lerp(0.39, 0.76 * boost, punchArc);
+            rRotX = lerp(-0.18, 0.14, punchArc);
+            rRotY = lerp(-0.22, 0.38, punchArc);
+            rRotZ = lerp(0.16, 0.78, punchArc);
           }
         } else {
           if (p < 0.2) {
             const w = smoothstep01(p / 0.2);
-            rx = lerpNum(0.29, 0.42, w);
-            ry = lerpNum(-0.25, -0.1, w);
-            rz = lerpNum(0.42, 0.34, w);
-            rRotX = lerpNum(-0.12, -0.42, w);
-            rRotY = lerpNum(-0.18, 0.18, w);
-            rRotZ = lerpNum(0.1, -0.32, w);
+            rx = lerp(0.29, 0.42, w);
+            ry = lerp(-0.25, -0.1, w);
+            rz = lerp(0.42, 0.34, w);
+            rRotX = lerp(-0.12, -0.42, w);
+            rRotY = lerp(-0.18, 0.18, w);
+            rRotZ = lerp(0.1, -0.32, w);
           } else if (p < 0.62) {
             const s = smoothstep01((p - 0.2) / 0.42);
             const fwd = Math.sin(s * Math.PI) * (isHeavy ? 0.3 : 0.2);
-            rx = lerpNum(0.42, -0.18, s);
-            ry = lerpNum(-0.1, -0.3, s);
-            rz = lerpNum(0.34, 0.45, s) + fwd;
-            rRotX = lerpNum(-0.42, 0.52, s);
-            rRotY = lerpNum(0.18, -0.56, s);
-            rRotZ = lerpNum(-0.32, 1.06, s);
+            rx = lerp(0.42, -0.18, s);
+            ry = lerp(-0.1, -0.3, s);
+            rz = lerp(0.34, 0.45, s) + fwd;
+            rRotX = lerp(-0.42, 0.52, s);
+            rRotY = lerp(0.18, -0.56, s);
+            rRotZ = lerp(-0.32, 1.06, s);
 
             // Flash crisp tapered crescent ONLY during the peak 25% of an active melee swing
             if (!isFirearmWeapon(activeWeapon) && p >= 0.3 && p <= 0.55) {
@@ -2865,12 +2840,12 @@ export class BarWorldRenderer {
             }
           } else {
             const r = smoothstep01((p - 0.62) / 0.38);
-            rx = lerpNum(-0.18, 0.29, r);
-            ry = lerpNum(-0.3, -0.25, r);
-            rz = lerpNum(0.45, 0.42, r);
-            rRotX = lerpNum(0.52, -0.12, r);
-            rRotY = lerpNum(-0.56, -0.18, r);
-            rRotZ = lerpNum(1.06, 0.1, r);
+            rx = lerp(-0.18, 0.29, r);
+            ry = lerp(-0.3, -0.25, r);
+            rz = lerp(0.45, 0.42, r);
+            rRotX = lerp(0.52, -0.12, r);
+            rRotY = lerp(-0.56, -0.18, r);
+            rRotZ = lerp(1.06, 0.1, r);
           }
         }
       }
@@ -2897,11 +2872,11 @@ export class BarWorldRenderer {
     if (showSlashArc && slashArcAlpha > 0.03) {
       this.fpSlashArcMesh.setEnabled(true);
       this.fpSlashArcMesh.position.set(
-        lerpNum(0.2, -0.12, slashArcProgress),
-        lerpNum(-0.08, -0.22, slashArcProgress),
+        lerp(0.2, -0.12, slashArcProgress),
+        lerp(-0.08, -0.22, slashArcProgress),
         0.56,
       );
-      this.fpSlashArcMesh.rotation.set(0.18, 0.0, lerpNum(0.44, -0.34, slashArcProgress));
+      this.fpSlashArcMesh.rotation.set(0.18, 0.0, lerp(0.44, -0.34, slashArcProgress));
       const crescentScale = 0.62 * (0.9 + Math.sin(slashArcProgress * Math.PI) * 0.14);
       this.fpSlashArcMesh.scaling.set(crescentScale, crescentScale, 1);
       this.fpSlashArcMat.alpha = Math.min(0.36, slashArcAlpha);
@@ -2917,8 +2892,8 @@ export class BarWorldRenderer {
     if (snapshot.isKicking) {
       this.fpKickLegPivot.setEnabled(true);
       const kp = Math.sin(clamp01(snapshot.kickProgress) * Math.PI);
-      this.fpKickLegPivot.position.set(0.02, lerpNum(-0.78, -0.18, kp), lerpNum(0.26, 0.64, kp));
-      this.fpKickLegPivot.rotation.set(lerpNum(0.48, -0.18, kp), -0.05, 0.04);
+      this.fpKickLegPivot.position.set(0.02, lerp(-0.78, -0.18, kp), lerp(0.26, 0.64, kp));
+      this.fpKickLegPivot.rotation.set(lerp(0.48, -0.18, kp), -0.05, 0.04);
     } else {
       this.fpKickLegPivot.setEnabled(false);
     }
@@ -2935,7 +2910,7 @@ export class BarWorldRenderer {
     dtSec: number,
   ): void {
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dtSec * 3.6);
-    this.hitPunchOffset = lerpNum(this.hitPunchOffset, 0, Math.min(1, dtSec * 18));
+    this.hitPunchOffset = lerp(this.hitPunchOffset, 0, Math.min(1, dtSec * 18));
 
     if (snapshot.mode === "menu") {
       const mc = this.sim.level.menuCamera;
@@ -2949,7 +2924,7 @@ export class BarWorldRenderer {
     }
 
     const targetEye = isCrouching ? PLAYER_CROUCH_EYE_HEIGHT : PLAYER_EYE_HEIGHT;
-    this.currentEyeHeight = lerpNum(this.currentEyeHeight, targetEye, Math.min(1, dtSec * 14));
+    this.currentEyeHeight = lerp(this.currentEyeHeight, targetEye, Math.min(1, dtSec * 14));
 
     const shakeMag = this.shakeTrauma * this.shakeTrauma;
     const shakeX = Math.sin(this.animTime * 57) * 0.042 * shakeMag;
@@ -2970,28 +2945,24 @@ export class BarWorldRenderer {
     const hitstopFovBump = hitstopRemainingSec > 0 ? -0.022 : 0;
     const targetFov =
       (snapshot.berserkActive ? BERSERK_CAMERA_FOV : BASE_CAMERA_FOV) + hitstopFovBump;
-    this.camera.fov = lerpNum(this.camera.fov, targetFov, Math.min(1, dtSec * 8));
+    this.camera.fov = lerp(this.camera.fov, targetFov, Math.min(1, dtSec * 8));
   }
 
   private updateZoneAccentLight(zone: BarZone, dtSec: number): void {
     const preset = this.sim.level.lighting.zoneLights[zone];
     const targetColor = this.zoneLightColors[zone];
     const alpha = Math.min(1, dtSec * 4.5);
-    this.zoneAccentLight.position.x = lerpNum(this.zoneAccentLight.position.x, preset.x, alpha);
-    this.zoneAccentLight.position.y = lerpNum(this.zoneAccentLight.position.y, preset.y, alpha);
-    this.zoneAccentLight.position.z = lerpNum(this.zoneAccentLight.position.z, preset.z, alpha);
+    this.zoneAccentLight.position.x = lerp(this.zoneAccentLight.position.x, preset.x, alpha);
+    this.zoneAccentLight.position.y = lerp(this.zoneAccentLight.position.y, preset.y, alpha);
+    this.zoneAccentLight.position.z = lerp(this.zoneAccentLight.position.z, preset.z, alpha);
     Color3.LerpToRef(
       this.zoneAccentLight.diffuse,
       targetColor,
       alpha,
       this.zoneAccentLight.diffuse,
     );
-    this.zoneAccentLight.intensity = lerpNum(
-      this.zoneAccentLight.intensity,
-      preset.intensity,
-      alpha,
-    );
-    this.zoneAccentLight.range = lerpNum(this.zoneAccentLight.range, preset.range, alpha);
+    this.zoneAccentLight.intensity = lerp(this.zoneAccentLight.intensity, preset.intensity, alpha);
+    this.zoneAccentLight.range = lerp(this.zoneAccentLight.range, preset.range, alpha);
   }
 
   private syncDynamicFxLightMaterials(force = false): void {
@@ -3167,7 +3138,7 @@ export class BarWorldRenderer {
       const targetThreshold = berserkOn
         ? 0.68
         : smiteFactor > 0
-          ? lerpNum(post.bloomThreshold, 0.66, smiteFactor)
+          ? lerp(post.bloomThreshold, 0.66, smiteFactor)
           : post.bloomThreshold;
       const baseWeight = berserkOn ? 0.56 : post.bloomWeight;
       const targetWeight = Math.min(0.82, baseWeight + smiteFactor * 0.22);
@@ -4663,8 +4634,8 @@ export class BarWorldRenderer {
   private applySmitePose(progress: number): void {
     const p = clamp01(progress);
     const fade = 1 - smoothstep01(Math.max(0, (p - 0.14) / 0.86));
-    const coreWidth = lerpNum(1.15, 0.2, p);
-    const outerWidth = lerpNum(1.05, 1.65, p);
+    const coreWidth = lerp(1.15, 0.2, p);
+    const outerWidth = lerp(1.05, 1.65, p);
 
     this.smiteCoreMesh.scaling.set(coreWidth, 1, coreWidth);
     this.smiteCoreMat.alpha = 0.98 * fade;
@@ -4688,7 +4659,7 @@ export class BarWorldRenderer {
         const nextY = 0.08 + (seg + 1) * segStepY;
         const twist = baseAngle + (seg + 1) * 0.58;
         const kink = Math.sin(phase * 3.1 + strand * 2.4 + seg * 1.9);
-        const rad = (0.24 + 0.34 * Math.abs(kink)) * lerpNum(0.85, 1.45, p);
+        const rad = (0.24 + 0.34 * Math.abs(kink)) * lerp(0.85, 1.45, p);
         const jitterAngle = twist + Math.cos(phase * 2.3 + seg * 2.7 + strand) * 0.55;
         const nextX = Math.cos(jitterAngle) * rad;
         const nextZ = Math.sin(jitterAngle) * rad;

@@ -1,3 +1,4 @@
+import { createKeycapFactory, createSvgElement, fitHudToCanvas } from "../../shared/hudDom.ts";
 import {
   appendInlineHintElements,
   createXboxGlyphElement,
@@ -34,7 +35,6 @@ import type {
 
 const LOGICAL_W = 1280;
 const LOGICAL_H = 720;
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 const BODY_ZONE_LABELS: Readonly<Record<BodyZoneId, string>> = {
   head: "Head",
@@ -1457,19 +1457,7 @@ export function getRoughnessLabel(roughness: number): "GLOSSY" | "SATIN" | "MATT
   return "MATTE";
 }
 
-function createKeycap(doc: Document, label: string, inline = false): HTMLSpanElement {
-  const el = doc.createElement("span");
-  el.className = inline ? "mc-keycap inline" : "mc-keycap";
-  el.textContent = label;
-  return el;
-}
-
-function createSvgElement(doc: Document, tag: "svg" | "circle" | "path"): Element {
-  if (typeof doc.createElementNS === "function") {
-    return doc.createElementNS(SVG_NS, tag);
-  }
-  return doc.createElement("span");
-}
+const createKeycap = createKeycapFactory("mc-keycap");
 
 function buildSilhouetteSvg(doc: Document, fillHex: string): Element {
   const svg = createSvgElement(doc, "svg");
@@ -2906,10 +2894,7 @@ export class MecchaHud {
     if (this.disposed || !this.root) {
       return;
     }
-    const scaleX = fittedWidth / LOGICAL_W;
-    const scaleY = fittedHeight / LOGICAL_H;
-    const scale = Math.max(0.25, Math.min(scaleX, scaleY));
-    this.root.style.transform = `translate(-50%, -50%) scale(${String(scale)})`;
+    fitHudToCanvas(this.root, fittedWidth, fittedHeight);
   }
 
   update(snapshot: MecchaSnapshot, inputMode: InputMode): void {

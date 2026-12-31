@@ -1,9 +1,10 @@
 import {
   getSafeStorage,
   readStorageJson,
+  sanitizeFloat,
   sanitizeMinInt,
-  writeStorageJson,
   type StorageLike,
+  writeStorageJson,
 } from "../../shared/storage.ts";
 import { DAY_START_MINUTE, FREEZE_MINUTE, HOTBAR_SIZE } from "./constants.ts";
 import type {
@@ -121,13 +122,6 @@ const MAX_SAVED_DEALS = 32;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function clampFloat(value: unknown, min: number, max: number, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return fallback;
-  }
-  return Math.max(min, Math.min(max, value));
 }
 
 function sanitizeHexColor(raw: unknown, fallback: string): string {
@@ -249,8 +243,8 @@ function sanitizePot(raw: unknown): GrowPotState | null {
       : null;
   const isPlanted = stage !== "empty" && stage !== "soiled";
   const baseStrainId = isPlanted ? (rawBaseStrainId ?? "og-kush") : null;
-  const rawGrowth = clampFloat(raw.growthProgress, 0, 1, 0);
-  const rawWater = clampFloat(raw.waterLevel, 0, 1, 0);
+  const rawGrowth = sanitizeFloat(raw.growthProgress, 0, 1, 0);
+  const rawWater = sanitizeFloat(raw.waterLevel, 0, 1, 0);
   const rawSoilUses = Math.min(3, sanitizeMinInt(raw.soilUsesLeft, 0));
 
   let growthProgress = rawGrowth;
@@ -274,9 +268,9 @@ function sanitizePot(raw: unknown): GrowPotState | null {
   return {
     id,
     location,
-    x: clampFloat(raw.x, -60, 60, 0),
-    y: clampFloat(raw.y, 0, 10, 0.12),
-    z: clampFloat(raw.z, -60, 60, 0),
+    x: sanitizeFloat(raw.x, -60, 60, 0),
+    y: sanitizeFloat(raw.y, 0, 10, 0.12),
+    z: sanitizeFloat(raw.z, -60, 60, 0),
     unlocked: Boolean(raw.unlocked),
     stage,
     baseStrainId,
@@ -309,11 +303,11 @@ function sanitizeDeadDrop(raw: unknown): DeadDropState | null {
   return {
     id,
     name,
-    x: clampFloat(raw.x, -60, 60, 0),
-    y: clampFloat(raw.y, 0, 10, 0),
-    z: clampFloat(raw.z, -60, 60, 0),
+    x: sanitizeFloat(raw.x, -60, 60, 0),
+    y: sanitizeFloat(raw.y, 0, 10, 0),
+    z: sanitizeFloat(raw.z, -60, 60, 0),
     pendingSeeds,
-    readyInSec: clampFloat(raw.readyInSec, 0, 300, 0),
+    readyInSec: sanitizeFloat(raw.readyInSec, 0, 300, 0),
     hasLoot: Boolean(raw.hasLoot),
   };
 }
@@ -374,9 +368,14 @@ function sanitizeDealOffer(raw: unknown): DealOffer | null {
     windowId,
     status,
     meetupSpotId,
-    meetupX: clampFloat(raw.meetupX, -60, 60, 0),
-    meetupZ: clampFloat(raw.meetupZ, -60, 60, 0),
-    createdMinute: clampFloat(raw.createdMinute, DAY_START_MINUTE, FREEZE_MINUTE, DAY_START_MINUTE),
+    meetupX: sanitizeFloat(raw.meetupX, -60, 60, 0),
+    meetupZ: sanitizeFloat(raw.meetupZ, -60, 60, 0),
+    createdMinute: sanitizeFloat(
+      raw.createdMinute,
+      DAY_START_MINUTE,
+      FREEZE_MINUTE,
+      DAY_START_MINUTE,
+    ),
   };
 }
 
@@ -447,7 +446,12 @@ export function loadEmpireState(storage?: StorageLike | null): SaveEmpirePayload
   return {
     version: 1,
     day: Math.min(MAX_CURRENCY_OR_XP, sanitizeMinInt(parsed.day, 1)),
-    timeMinutes: clampFloat(parsed.timeMinutes, DAY_START_MINUTE, FREEZE_MINUTE, DAY_START_MINUTE),
+    timeMinutes: sanitizeFloat(
+      parsed.timeMinutes,
+      DAY_START_MINUTE,
+      FREEZE_MINUTE,
+      DAY_START_MINUTE,
+    ),
     cash: Math.min(MAX_CURRENCY_OR_XP, sanitizeMinInt(parsed.cash, 0)),
     bank: Math.min(MAX_CURRENCY_OR_XP, sanitizeMinInt(parsed.bank, 0)),
     xp: Math.min(MAX_CURRENCY_OR_XP, sanitizeMinInt(parsed.xp, 0)),

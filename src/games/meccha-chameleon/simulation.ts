@@ -1,4 +1,6 @@
+import { createSeededRandom } from "../../shared/gameMath.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
+import { rayBoxDistance, type MutableNormal } from "../../shared/rayMath.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import {
   BODY_ZONE_ORDER,
@@ -136,16 +138,6 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * clamp(t, 0, 1);
 }
 
-function mulberry32(seed: number): () => number {
-  let state = seed >>> 0;
-  return (): number => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 interface MutableChameleon {
   id: string;
   displayName: string;
@@ -207,13 +199,14 @@ interface MutableTracer {
   readonly maxAge: number;
 }
 
-interface RayHit {
-  readonly t: number;
-  readonly pos: Vec3Like;
-  readonly normal: Vec3Like;
-}
+/** Direction components below this count as parallel to a wall. */
+const RAY_PARALLEL_EPSILON = 1e-6;
+/** Walls nearer than this are the one the ray starts on. */
+const MIN_RAY_HIT_DIST = 0.001;
+const rayNormalScratch: MutableNormal = { x: 0, y: 0, z: 0 };
 
-function intersectRayAabb(
+/** Distance to a wall in front of the ray, or null. Writes the face it hits to the scratch normal. */
+function rayWallDistance(
   ox: number,
   oy: number,
   oz: number,
@@ -222,175 +215,25 @@ function intersectRayAabb(
   dz: number,
   box: AabbBox,
   maxDist: number,
-): RayHit | null {
-  let tMin = 0;
-  let tMax = maxDist;
-  let hitNormalX = 0;
-  let hitNormalY = 0;
-  let hitNormalZ = 0;
-
-  // X slab
-  if (Math.abs(dx) < 1e-6) {
-    if (ox < box.minX || ox > box.maxX) {
-      return null;
-    }
-  } else {
-    const invD = 1 / dx;
-    let t1 = (box.minX - ox) * invD;
-    let t2 = (box.maxX - ox) * invD;
-    let nSign = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      nSign = 1;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-      hitNormalX = nSign;
-      hitNormalY = 0;
-      hitNormalZ = 0;
-    }
-    if (t2 < tMax) {
-      tMax = t2;
-    }
-    if (tMin > tMax) {
-      return null;
-    }
-  }
-
-  // Y slab
-  if (Math.abs(dy) < 1e-6) {
-    if (oy < box.minY || oy > box.maxY) {
-      return null;
-    }
-  } else {
-    const invD = 1 / dy;
-    let t1 = (box.minY - oy) * invD;
-    let t2 = (box.maxY - oy) * invD;
-    let nSign = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      nSign = 1;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-      hitNormalX = 0;
-      hitNormalY = nSign;
-      hitNormalZ = 0;
-    }
-    if (t2 < tMax) {
-      tMax = t2;
-    }
-    if (tMin > tMax) {
-      return null;
-    }
-  }
-
-  // Z slab
-  if (Math.abs(dz) < 1e-6) {
-    if (oz < box.minZ || oz > box.maxZ) {
-      return null;
-    }
-  } else {
-    const invD = 1 / dz;
-    let t1 = (box.minZ - oz) * invD;
-    let t2 = (box.maxZ - oz) * invD;
-    let nSign = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      nSign = 1;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-      hitNormalX = 0;
-      hitNormalY = 0;
-      hitNormalZ = nSign;
-    }
-    if (t2 < tMax) {
-      tMax = t2;
-    }
-    if (tMin > tMax) {
-      return null;
-    }
-  }
-
-  if (tMin <= 0.001 || tMin > maxDist) {
-    return null;
-  }
-  return {
-    t: tMin,
-    pos: { x: ox + dx * tMin, y: oy + dy * tMin, z: oz + dz * tMin },
-    normal: { x: hitNormalX, y: hitNormalY, z: hitNormalZ },
-  };
-}
-
-function rayHitsAabb(
-  ox: number,
-  oy: number,
-  oz: number,
-  dx: number,
-  dy: number,
-  dz: number,
-  box: AabbBox,
-  maxDist: number,
-): boolean {
-  let tMin = 0;
-  let tMax = maxDist;
-
-  if (Math.abs(dx) < 1e-6) {
-    if (ox < box.minX || ox > box.maxX) return false;
-  } else {
-    const invD = 1 / dx;
-    let t1 = (box.minX - ox) * invD;
-    let t2 = (box.maxX - ox) * invD;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) tMin = t1;
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return false;
-  }
-
-  if (Math.abs(dy) < 1e-6) {
-    if (oy < box.minY || oy > box.maxY) return false;
-  } else {
-    const invD = 1 / dy;
-    let t1 = (box.minY - oy) * invD;
-    let t2 = (box.maxY - oy) * invD;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) tMin = t1;
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return false;
-  }
-
-  if (Math.abs(dz) < 1e-6) {
-    if (oz < box.minZ || oz > box.maxZ) return false;
-  } else {
-    const invD = 1 / dz;
-    let t1 = (box.minZ - oz) * invD;
-    let t2 = (box.maxZ - oz) * invD;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) tMin = t1;
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return false;
-  }
-
-  return tMin > 0.001 && tMin <= maxDist;
+): number | null {
+  const distance = rayBoxDistance(
+    ox,
+    oy,
+    oz,
+    dx,
+    dy,
+    dz,
+    box.minX,
+    box.maxX,
+    box.minY,
+    box.maxY,
+    box.minZ,
+    box.maxZ,
+    maxDist,
+    RAY_PARALLEL_EPSILON,
+    rayNormalScratch,
+  );
+  return distance !== null && distance > MIN_RAY_HIT_DIST ? distance : null;
 }
 
 function intersectRaySphere(
@@ -450,7 +293,7 @@ function hasLineOfSight(
 
   for (const box of stage.colliders) {
     if (box.solid === false) continue;
-    if (rayHitsAabb(fromX, fromY, fromZ, ndx, ndy, ndz, box, maxDist)) {
+    if (rayWallDistance(fromX, fromY, fromZ, ndx, ndy, ndz, box, maxDist) !== null) {
       return false;
     }
   }
@@ -649,7 +492,7 @@ export class MecchaChameleonSimulation {
   private populateStageActors(role: GameRole, stageId: StageId): void {
     const stage = getStageDefinition(stageId);
     const stageIdx = Math.max(0, STAGE_ORDER.indexOf(stageId));
-    const rand = mulberry32((stageIdx + 1) * 7919 + this.roundSeedCounter * 104729 + 1337);
+    const rand = createSeededRandom((stageIdx + 1) * 7919 + this.roundSeedCounter * 104729 + 1337);
 
     // Shuffle hiding anchors deterministically
     const anchorIndices = stage.hidingAnchors.map((_, idx) => idx);
@@ -1331,11 +1174,11 @@ export class MecchaChameleonSimulation {
 
     for (const box of stage.colliders) {
       if (box.solid === false) continue;
-      const hit = intersectRayAabb(origin.x, origin.y, origin.z, dx, dy, dz, box, closestEnvT);
-      if (hit && hit.t < closestEnvT) {
-        closestEnvT = hit.t;
-        hitPos = hit.pos;
-        hitNormal = hit.normal;
+      const t = rayWallDistance(origin.x, origin.y, origin.z, dx, dy, dz, box, closestEnvT);
+      if (t !== null && t < closestEnvT) {
+        closestEnvT = t;
+        hitPos = { x: origin.x + dx * t, y: origin.y + dy * t, z: origin.z + dz * t };
+        hitNormal = { x: rayNormalScratch.x, y: rayNormalScratch.y, z: rayNormalScratch.z };
       }
     }
 

@@ -1,3 +1,4 @@
+import { wrapAngle } from "../../shared/gameMath.ts";
 import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
 import { GAME_TITLE, PALETTE, SENTINEL_SHRINE_POS } from "./constants.ts";
 import { HellbreakerHudMenus } from "./hudMenus.ts";
@@ -133,13 +134,6 @@ const SIEGE_ZONE_LABELS: Readonly<Record<SiegeZoneId, string>> = {
   citadel: "HELL CITADEL PIT",
   warfront: "TITAN WARFRONT",
 };
-
-function normalizeAngleRad(rad: number): number {
-  let a = rad;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
 
 function yawToCardinal(yaw: number): string {
   const safe = Number.isFinite(yaw) ? yaw : 0;
@@ -1783,7 +1777,7 @@ export class HellbreakerHud {
         const dx = targetPos.x - player.x;
         const dz = targetPos.z - player.z;
         const worldAngle = Math.atan2(dx, dz);
-        const rel = normalizeAngleRad(worldAngle - player.yaw);
+        const rel = wrapAngle(worldAngle - player.yaw);
         const norm = Math.max(-1, Math.min(1, rel / (Math.PI / 2)));
         blipPct = Math.round(50 + norm * 46);
         blipKind = targetPos.kind;
@@ -2398,7 +2392,7 @@ export class HellbreakerHud {
         const urgency = 100 - dist * 5;
         if (urgency > bestUrgency) {
           bestUrgency = urgency;
-          bestRel = normalizeAngleRad(Math.atan2(dx, dz) - player.yaw);
+          bestRel = wrapAngle(Math.atan2(dx, dz) - player.yaw);
           imminent = dist <= 6.5;
         }
       }
@@ -2410,7 +2404,7 @@ export class HellbreakerHud {
         const dz = enemy.z - player.z;
         const dist = Math.hypot(dx, dz);
         if (dist > GREEN_ENEMY_THREAT_RANGE) continue;
-        const rel = normalizeAngleRad(Math.atan2(dx, dz) - player.yaw);
+        const rel = wrapAngle(Math.atan2(dx, dz) - player.yaw);
         if (dist > 8.0 && Math.abs(rel) > GREEN_ENEMY_FOV_MAX_RAD) continue;
         const urgency = 60 - dist * 2;
         if (urgency > bestUrgency) {
@@ -2431,7 +2425,7 @@ export class HellbreakerHud {
         const dist = Math.hypot(dx, dz);
         if (dist <= GREEN_ENEMY_THREAT_RANGE) {
           bestUrgency = 40;
-          bestRel = normalizeAngleRad(Math.atan2(dx, dz) - player.yaw);
+          bestRel = wrapAngle(Math.atan2(dx, dz) - player.yaw);
           imminent = dist <= 6.5;
         }
       } else if (

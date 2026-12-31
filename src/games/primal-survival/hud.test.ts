@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { clamp01Finite } from "../../shared/gameMath.ts";
+import { createSvgElement } from "../../shared/hudDom.ts";
 import { FakeDocument, FakeElement } from "../../../tests/helpers/fakeDom.ts";
 import { CRAFT_RECIPES, BLUEPRINT_SPECS, HOTBAR_SLOT_COUNT } from "./constants.ts";
 import {
@@ -21,7 +23,7 @@ import {
   stepCodexGridSelection,
 } from "./hudCodex.ts";
 import { worldToMapCoord } from "./hudMap.ts";
-import { HUD_STYLES, buildIconSvg, clamp01, createSvgElement } from "./hudStyles.ts";
+import { HUD_STYLES, buildIconSvg } from "./hudStyles.ts";
 import { formatDinoStatGainLabel } from "./survivalSystems.ts";
 import type {
   ActiveContainerSnapshot,
@@ -455,10 +457,10 @@ describe("PrimalHud pure helpers & modular utilities", () => {
     expect(computeDistanceMeters(0, -66, 0, 68)).toBe(134);
     expect(computeDistanceMeters(0, 0, Number.NaN, 0)).toBe(0);
 
-    expect(clamp01(Number.NaN)).toBe(0);
-    expect(clamp01(-0.5)).toBe(0);
-    expect(clamp01(1.5)).toBe(1);
-    expect(clamp01(0.4)).toBe(0.4);
+    expect(clamp01Finite(Number.NaN)).toBe(0);
+    expect(clamp01Finite(-0.5)).toBe(0);
+    expect(clamp01Finite(1.5)).toBe(1);
+    expect(clamp01Finite(0.4)).toBe(0.4);
 
     const center = worldToMapCoord(0, 0);
     expect(center).toEqual({ mx: 120, my: 120 });

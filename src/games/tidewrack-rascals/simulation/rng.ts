@@ -1,13 +1,4 @@
-/** Seeded randomness. Every random choice in the simulation goes through `run.rng`. */
-
-/** mulberry32: advances the state and returns a number in [0, 1). */
-export function nextRandom(rng: { value: number }): number {
-  rng.value = (rng.value + 0x6d2b79f5) >>> 0;
-  let mixed = rng.value;
-  mixed = Math.imul(mixed ^ (mixed >>> 15), mixed | 1);
-  mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
-  return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-}
+import { nextRandom } from "../../../shared/gameMath.ts";
 
 export function randomInt(rng: { value: number }, maxExclusive: number): number {
   return Math.floor(nextRandom(rng) * maxExclusive);

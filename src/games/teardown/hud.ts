@@ -1,3 +1,4 @@
+import { createKeycapFactory, createSvgElement, fitHudToCanvas } from "../../shared/hudDom.ts";
 import {
   appendInlineHintElements,
   createXboxGlyphElement,
@@ -18,10 +19,6 @@ import type {
   MissionId,
   ToolId,
 } from "./types.ts";
-
-const LOGICAL_W = 1280;
-const LOGICAL_H = 720;
-const SVG_NS = "http://www.w3.org/2000/svg";
 
 export interface HudActions {
   readonly onSelectMission: (missionId: MissionId) => void;
@@ -1336,22 +1333,17 @@ const HUD_STYLES = `
 }
 `;
 
-function createKeycap(doc: Document, label: string, inline = false): HTMLSpanElement {
-  const el = doc.createElement("span");
-  el.className = inline ? "td-keycap inline" : "td-keycap";
-  el.textContent = label;
-  return el;
-}
+const createKeycap = createKeycapFactory("td-keycap");
 
 function createToolSvg(doc: Document, toolId: ToolId): Element | null {
   if (typeof Reflect.get(doc, "createElementNS") !== "function") {
     return null;
   }
-  const svg = doc.createElementNS(SVG_NS, "svg");
+  const svg = createSvgElement(doc, "svg");
   svg.setAttribute("viewBox", "0 0 40 40");
   svg.setAttribute("width", "30");
   svg.setAttribute("height", "30");
-  const path = doc.createElementNS(SVG_NS, "path");
+  const path = createSvgElement(doc, "path");
   path.setAttribute("d", TOOL_SVG_PATHS[toolId]);
   path.setAttribute("fill", "none");
   path.setAttribute("stroke", "currentColor");
@@ -2609,10 +2601,7 @@ export class TeardownHud {
     if (this.disposed || !this.root) {
       return;
     }
-    const scaleX = fittedWidth / LOGICAL_W;
-    const scaleY = fittedHeight / LOGICAL_H;
-    const scale = Math.max(0.25, Math.min(scaleX, scaleY));
-    this.root.style.transform = `translate(-50%, -50%) scale(${String(scale)})`;
+    fitHudToCanvas(this.root, fittedWidth, fittedHeight);
   }
 
   setMuted(muted: boolean): void {

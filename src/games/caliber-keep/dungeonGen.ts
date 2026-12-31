@@ -1,3 +1,4 @@
+import { createSeededRandom } from "../../shared/gameMath.ts";
 import {
   ACTIVE_ITEMS,
   CHAMBERS,
@@ -75,16 +76,6 @@ const COMBAT_TEMPLATE_COUNT = 12;
 
 const SHRINE_KINDS: readonly ShrineKind[] = ["dice", "angel", "cleanse"];
 const NPC_KINDS: readonly NpcKind[] = ["sell-creep", "cursula"];
-
-export function createRng(seed: number): () => number {
-  let state = seed >>> 0;
-  return (): number => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 export function oppositeDirection(dir: Direction): Direction {
   switch (dir) {
@@ -1480,7 +1471,7 @@ function attachEnterableSecretRoom(
       const backDir = oppositeDirection(chosenDir);
       const backPos = getRoomDoorPosition({ width, height }, backDir);
       const secretSeed = (seed + secretRoomId * 7919 + chamber * 104729 + 31337) >>> 0 || 1;
-      const secretRng = createRng(secretSeed);
+      const secretRng = createSeededRandom(secretSeed);
 
       const bumpedChamber = Math.min(5, chamber + 1) as ChamberNumber;
       const chest1Rarity = pickChestRarity(bumpedChamber, secretRng);
@@ -1598,7 +1589,7 @@ export function generateChamberFloor(
   ownedActives: readonly ActiveItemId[] = [],
   unlockedGuns?: readonly GunId[],
 ): ChamberFloor {
-  const rng = createRng(seed ^ (chamber * 0x9e3779b1));
+  const rng = createSeededRandom(seed ^ (chamber * 0x9e3779b1));
   // 11 connected main rooms (1 entry, 4 combat, 2 chest, 1 shop, 1 shrine, 1 npc, 1 boss) + 1 enterable secret room
   const nodes = buildFloorTree(rng, 11);
   const initialDistances = computeDistances(nodes, 0);
@@ -1700,7 +1691,7 @@ export function generateChamberFloor(
     const width = cols * TILE_SIZE;
     const height = rows * TILE_SIZE;
     const roomSeed = (seed + node.id * 7919 + chamber * 104729) >>> 0 || 1;
-    const roomRng = createRng(roomSeed);
+    const roomRng = createSeededRandom(roomSeed);
 
     const doors: DoorConnection[] = node.neighbors.map((edge) => ({
       dir: edge.dir,

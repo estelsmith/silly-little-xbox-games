@@ -1,3 +1,4 @@
+import { wrapAngle } from "../../shared/gameMath.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import {
   readStorageJson,
@@ -578,13 +579,6 @@ const PELLET_OFFSETS: readonly (readonly [number, number])[] = [
   [-0.45, -0.58],
   [0, 0.78],
 ];
-
-export function wrapAngle(angle: number): number {
-  let out = angle;
-  while (out > Math.PI) out -= Math.PI * 2;
-  while (out < -Math.PI) out += Math.PI * 2;
-  return out;
-}
 
 export function lerpAngle(current: number, target: number, alpha: number): number {
   const diff = wrapAngle(target - current);

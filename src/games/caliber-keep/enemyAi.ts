@@ -1,3 +1,5 @@
+import { wrapAngle } from "../../shared/gameMath.ts";
+import { rayRectDistance, segmentTouchesRect } from "../../shared/rayMath.ts";
 import { ENEMIES } from "./catalog.ts";
 import {
   PLAYER_RADIUS,
@@ -145,17 +147,6 @@ const SCRATCH_OPTS: MutableBulletOptions = {
 
 function clampScalar(val: number, min: number, max: number): number {
   return val < min ? min : val > max ? max : val;
-}
-
-function normalizeAngle(rad: number): number {
-  let a = rad;
-  while (a > Math.PI) {
-    a -= Math.PI * 2;
-  }
-  while (a < -Math.PI) {
-    a += Math.PI * 2;
-  }
-  return a;
 }
 
 export function isEnemyFlying(kind: EnemyKind | BossKind): boolean {
@@ -397,69 +388,6 @@ export function moveEnemyInRoom(
   enemy.y = SCRATCH_POS.y;
 }
 
-function segmentIntersectsBox(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  box: RectBox,
-): boolean {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  let tMin = 0;
-  let tMax = 1;
-
-  if (Math.abs(dx) < 1e-8) {
-    if (x1 < box.x || x1 > box.x + box.w) {
-      return false;
-    }
-  } else {
-    const invD = 1 / dx;
-    let t1 = (box.x - x1) * invD;
-    let t2 = (box.x + box.w - x1) * invD;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-    }
-    if (t2 < tMax) {
-      tMax = t2;
-    }
-    if (tMin > tMax) {
-      return false;
-    }
-  }
-
-  if (Math.abs(dy) < 1e-8) {
-    if (y1 < box.y || y1 > box.y + box.h) {
-      return false;
-    }
-  } else {
-    const invD = 1 / dy;
-    let t1 = (box.y - y1) * invD;
-    let t2 = (box.y + box.h - y1) * invD;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-    }
-    if (t2 < tMax) {
-      tMax = t2;
-    }
-    if (tMin > tMax) {
-      return false;
-    }
-  }
-
-  return tMax >= tMin;
-}
-
 function checkLineOfSight(
   ctx: AiCombatContext,
   x1: number,
@@ -473,80 +401,18 @@ function checkLineOfSight(
   const pillars = ctx.room.pillarBoxes;
   for (let i = 0; i < pillars.length; i += 1) {
     const box = pillars[i];
-    if (box && segmentIntersectsBox(x1, y1, x2, y2, box)) {
+    if (box && segmentTouchesRect(x1, y1, x2, y2, box.x, box.x + box.w, box.y, box.y + box.h)) {
       return false;
     }
   }
   const voids = ctx.room.voidBoxes;
   for (let i = 0; i < voids.length; i += 1) {
     const box = voids[i];
-    if (box && segmentIntersectsBox(x1, y1, x2, y2, box)) {
+    if (box && segmentTouchesRect(x1, y1, x2, y2, box.x, box.x + box.w, box.y, box.y + box.h)) {
       return false;
     }
   }
   return true;
-}
-
-function rayBoxEnterT(
-  x1: number,
-  y1: number,
-  dx: number,
-  dy: number,
-  maxT: number,
-  box: RectBox,
-): number {
-  let tMin = 0;
-  let tMax = maxT;
-
-  if (Math.abs(dx) < 1e-8) {
-    if (x1 < box.x || x1 > box.x + box.w) {
-      return maxT;
-    }
-  } else {
-    const invD = 1 / dx;
-    let t1 = (box.x - x1) * invD;
-    let t2 = (box.x + box.w - x1) * invD;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-    }
-    if (t2 < tMax) {
-      tMax = t2;
-    }
-    if (tMin > tMax) {
-      return maxT;
-    }
-  }
-
-  if (Math.abs(dy) < 1e-8) {
-    if (y1 < box.y || y1 > box.y + box.h) {
-      return maxT;
-    }
-  } else {
-    const invD = 1 / dy;
-    let t1 = (box.y - y1) * invD;
-    let t2 = (box.y + box.h - y1) * invD;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-    }
-    if (t2 < tMax) {
-      tMax = t2;
-    }
-    if (tMin > tMax) {
-      return maxT;
-    }
-  }
-
-  return tMin >= 0 && tMin < maxT ? tMin : maxT;
 }
 
 export function raycastRoomEndpoint(
@@ -592,14 +458,16 @@ export function raycastRoomEndpoint(
   for (let i = 0; i < pillars.length; i += 1) {
     const box = pillars[i];
     if (box) {
-      bestT = rayBoxEnterT(x1, y1, dx, dy, bestT, box);
+      bestT =
+        rayRectDistance(x1, y1, dx, dy, box.x, box.x + box.w, box.y, box.y + box.h, bestT) ?? bestT;
     }
   }
   const voids = room.voidBoxes;
   for (let i = 0; i < voids.length; i += 1) {
     const box = voids[i];
     if (box) {
-      bestT = rayBoxEnterT(x1, y1, dx, dy, bestT, box);
+      bestT =
+        rayRectDistance(x1, y1, dx, dy, box.x, box.x + box.w, box.y, box.y + box.h, bestT) ?? bestT;
     }
   }
 
@@ -999,7 +867,7 @@ function fireRegularEnemyPattern(enemy: EnemyState, kind: EnemyKind, ctx: AiComb
         enemy,
         enemy.x,
         enemy.y,
-        angle + normalizeAngle(leadAngle - angle) * 0.5,
+        angle + wrapAngle(leadAngle - angle) * 0.5,
         265,
         5.5,
         "enemy-red",

@@ -10,6 +10,7 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
+import { lookDirection } from "../../shared/gameMath.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { HellbreakerArenaBuilder } from "./arenaBuilder.ts";
 import {
@@ -20,7 +21,6 @@ import {
 } from "./constants.ts";
 import { HellbreakerEntities3d } from "./entities3d.ts";
 import { HellbreakerModelCatalog } from "./modelCatalog.ts";
-import { getLookDirection } from "./simGeometry.ts";
 import type {
   BiomeMood,
   EnemyKind,
@@ -1130,7 +1130,7 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
     // Positive pitch looks DOWN (matching simGeometry.getLookDirection)
     const downPitch = 0.45;
     const yaw = 0.35;
-    const expectedDown = getLookDirection(yaw, downPitch);
+    const expectedDown = lookDirection(yaw, downPitch);
     expect(expectedDown.y).toBeLessThan(0);
 
     renderer.sync(
@@ -1151,7 +1151,7 @@ describe("HellbreakerWorldRenderer, HellbreakerEntities3d & HellbreakerVfx3d", (
 
     // Negative pitch looks UP
     const upPitch = -0.4;
-    const expectedUp = getLookDirection(yaw, upPitch);
+    const expectedUp = lookDirection(yaw, upPitch);
     expect(expectedUp.y).toBeGreaterThan(0);
 
     renderer.sync(

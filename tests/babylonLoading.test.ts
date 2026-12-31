@@ -3,6 +3,7 @@ import {
   BabylonLoadingOverlay,
   createBabylonStartupSession,
   createFrameYielder,
+  createWarmupPose,
   muteSceneForLoading,
   nowPerfMs,
   resolveLoadingInputMode,
@@ -123,6 +124,15 @@ const TEST_THEME: BabylonLoadingTheme = {
   keycapBg: "rgba(239, 68, 68, 0.16)",
   keycapBorder: "rgba(239, 68, 68, 0.5)",
 };
+
+describe("createWarmupPose", () => {
+  it("looks from the camera position at the target", () => {
+    expect(createWarmupPose(1, 2, 3, 1, 2, 9)).toEqual({ x: 1, y: 2, z: 3, yaw: 0, pitch: -0 });
+    const downRight = createWarmupPose(0, 5, 0, 5, 0, 0);
+    expect(downRight.yaw).toBeCloseTo(Math.PI / 2, 12);
+    expect(downRight.pitch).toBeCloseTo(Math.PI / 4, 12);
+  });
+});
 
 describe("nowPerfMs", () => {
   it("uses performance.now when available and falls back to Date.now when unavailable", () => {

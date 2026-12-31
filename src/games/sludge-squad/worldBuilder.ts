@@ -35,6 +35,7 @@ import type { SubMesh } from "@babylonjs/core/Meshes/subMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline";
 import { Scene } from "@babylonjs/core/scene";
+import { createSeededRandom } from "../../shared/gameMath.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import { installActiveMeshCandidates } from "./activeMeshCandidates.ts";
 import { createChopperPose, writeChopperPose } from "./chopperApproach.ts";
@@ -54,7 +55,7 @@ import { liftVertexColors, roundFoliageNormals } from "./foliageShading.ts";
 import { LightShaftBatch } from "./lightShafts.ts";
 import { mudZoneWaterLevel, planMarshReeds, standingWaterDepth } from "./marshReeds.ts";
 import { createFarMesh } from "./meshSimplify.ts";
-import { churchHighwayCenterX, createRng, getWorldPines, getWorldRocks } from "./scenery.ts";
+import { churchHighwayCenterX, getWorldPines, getWorldRocks } from "./scenery.ts";
 import { compileSceneShaders } from "./shaderWarmup.ts";
 import type { SludgeSquadSimulation } from "./simulation.ts";
 import type {
@@ -1858,7 +1859,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       };
     }
     const biomeId = layout.biomeId;
-    const rng = createRng(40993);
+    const rng = createSeededRandom(40993);
     const matrices: number[] = [];
     const posXs: number[] = [];
     const posZs: number[] = [];
@@ -5333,7 +5334,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     // Sculpted wet-mud tire-rut track ribbons & organic roadside puddle patches along OP 01 Swamp road & shoulders (1 draw call!)
     const op1WetRutParts: Mesh[] = [];
-    const rutRng = createRng(61423);
+    const rutRng = createSeededRandom(61423);
     for (let z = -44; z <= 50; z += 7.5) {
       if (z > 6 && z < 16) continue;
       for (const side of [-1, 1]) {
@@ -5395,7 +5396,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     blisterProto.isPickable = false;
     this.ownedMeshes.push(blisterProto);
 
-    const blisterRng = createRng(52417);
+    const blisterRng = createSeededRandom(52417);
     const zones = this.layout.mudZones;
     const isWetBlisterSpot = (bx: number, bz: number, waterLevelY: number): boolean => {
       // Strictly exclude the dry central dirt road (|x| < 7.2) and Blast Gate wall sill
@@ -5504,7 +5505,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const fissureRimMeshes: Mesh[] = [];
     const fissureMeshes: Mesh[] = [];
     for (const [i, f] of fissureSpecs.entries()) {
-      const rng = createRng(6101 + i * 37);
+      const rng = createSeededRandom(6101 + i * 37);
       const stations = 13;
       const crack: { x: number; z: number; half: number }[] = [];
       for (let s = 0; s < stations; s += 1) {
@@ -5733,7 +5734,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.mountainRidgeRingMesh = mountainRing;
     this.ownedMeshes.push(mountainRing);
 
-    const rng = createRng(31019);
+    const rng = createSeededRandom(31019);
     const half = this.layout.arenaHalfExtent + 4.5;
     const step = 12;
     let idx = 0;
@@ -6178,7 +6179,9 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         const segCount = Math.max(1, Math.ceil(w / 10));
         const segW = w / segCount;
         const skirtH = 2.2;
-        const wallRng = createRng(Math.abs(Math.round(box.minX * 31 + box.maxX * 17)) + 4129);
+        const wallRng = createSeededRandom(
+          Math.abs(Math.round(box.minX * 31 + box.maxX * 17)) + 4129,
+        );
         for (let s = 0; s < segCount; s += 1) {
           const sx = box.minX + (s + 0.5) * segW;
           const segY = sampleTerrainHeight(sx, cz);
@@ -9330,7 +9333,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       const op2PosS = new Vector3();
       const op2QuatS = new Quaternion();
       const op2MatS = new Matrix();
-      const fernRng = createRng(41903);
+      const fernRng = createSeededRandom(41903);
       const fernMatrices: number[] = [];
       for (let z = -40; z <= 34; z += 1.75) {
         const roadX = churchHighwayCenterX(z);
@@ -9922,7 +9925,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.op3AshProto = ashProto;
 
     const ashCount = 260;
-    const ashRng = createRng(43913);
+    const ashRng = createSeededRandom(43913);
     const ashBuf = new Float32Array(ashCount * 16);
     this.op3AshMatrices = ashBuf;
     for (let i = 0; i < ashCount; i += 1) {
@@ -9975,7 +9978,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.op3EmberProto = op3EmberProto;
 
     const op3EmberCount = 128;
-    const op3EmberRng = createRng(58217);
+    const op3EmberRng = createSeededRandom(58217);
     const op3EmberBuf = new Float32Array(op3EmberCount * 16);
     this.op3EmberMatrices = op3EmberBuf;
     for (let i = 0; i < op3EmberCount; i += 1) {
@@ -10624,7 +10627,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
       // Broken weathered concrete parking curb stops framing Motel courtyard flanks (grounds motel wings & Ambulance!)
       const op3CurbParts: Mesh[] = [];
-      const curbRng = createRng(82411);
+      const curbRng = createSeededRandom(82411);
       for (const side of [-1, 1] as const) {
         for (let z = 21; z <= 49; z += 4.2) {
           const cx = side * 14.35 + (curbRng() - 0.5) * 0.14;
@@ -10686,7 +10689,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     // Sculpted earthen mounds piled irregularly against OP 01 concrete perimeter wall faces (breaks flat floor-wall seam!)
     const op1WallMoundParts: Mesh[] = [];
     const op1RubbleParts: Mesh[] = [];
-    const op1Rng = createRng(91237);
+    const op1Rng = createSeededRandom(91237);
     const wallSideSpans: readonly (readonly [number, number])[] = [
       [-48, -10.4],
       [10.4, 48],
@@ -11773,7 +11776,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     plankProto.isPickable = false;
     this.ownedMeshes.push(plankProto);
 
-    const rng = createRng(34123);
+    const rng = createSeededRandom(34123);
     const plankCount = 18;
     for (let i = 0; i < plankCount; i += 1) {
       const zOff = -5.44 + i * 0.64;
@@ -12182,7 +12185,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private getScatterFoliage(layout: WorldLayout): ScatterFoliage {
     const cached = this.scatterFoliage.get(layout);
     if (cached) return cached;
-    const rng = createRng(40771);
+    const rng = createSeededRandom(40771);
     const scale = new Vector3();
     const pos = new Vector3();
     const quat = new Quaternion();
@@ -12780,7 +12783,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
   private refreshRoadsideMicroClutter(layout: WorldLayout): void {
     const biomeId = layout.biomeId;
-    const rng = createRng(73199);
+    const rng = createSeededRandom(73199);
     const sc = new Vector3();
     const pos = new Vector3();
     const q = new Quaternion();
@@ -14022,7 +14025,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.excludeFromGlow(rainProto);
     this.ownedMeshes.push(rainProto);
 
-    const rainRng = createRng(77321);
+    const rainRng = createSeededRandom(77321);
     for (let i = 0; i < RAIN_STREAK_COUNT; i += 1) {
       const angle = (i / RAIN_STREAK_COUNT) * Math.PI * 2 + (rainRng() - 0.5) * 0.25;
       const radius = 3.5 + Math.sqrt(rainRng()) * 22.5;
@@ -14071,7 +14074,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         .filter((_, idx) => idx === 0 || idx === 1 || idx === 4)
         .map((w) => ({ x: w.x, z: w.z, spread: 3.2 })),
     ];
-    const emberRng = createRng(88411);
+    const emberRng = createSeededRandom(88411);
     for (let i = 0; i < EMBER_MOTE_COUNT; i += 1) {
       const anchor = emberAnchors[i % emberAnchors.length] ?? { x: 0, z: 0, spread: 10 };
       const ang = emberRng() * Math.PI * 2;
@@ -14121,7 +14124,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.excludeFromGlow(mistProto);
     this.ownedMeshes.push(mistProto);
 
-    const mistRng = createRng(91237);
+    const mistRng = createSeededRandom(91237);
     const mudZones = this.layout.mudZones;
     for (let i = 0; i < GROUND_MIST_COUNT; i += 1) {
       let mx: number;

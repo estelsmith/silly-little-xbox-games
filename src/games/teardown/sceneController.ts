@@ -2,14 +2,17 @@ import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
 import {
-  createBabylonStartupSession,
-  resolveLoadingInputMode,
-  runWideFovShaderWarmup,
   type BabylonLoadingTheme,
   type BabylonStartupSession,
+  createBabylonStartupSession,
+  createWarmupPose,
+  runWideFovShaderWarmup,
   type WideFovWarmupPose,
 } from "../../shared/babylonLoading.ts";
+import { CameraShake } from "../../shared/cameraShake.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
+import { clamp, finiteNumber } from "../../shared/gameMath.ts";
+import { getActiveInputMode } from "../../shared/hudDom.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { PointerLockController } from "../../shared/pointerLock.ts";
@@ -55,26 +58,6 @@ const MOUSE_LOOK_SENSITIVITY = 0.0024;
 const STICK_YAW_SPEED = 2.45;
 const STICK_PITCH_SPEED = 1.85;
 const MAX_MOUSE_DELTA_PX = 160;
-
-function createWarmupPose(
-  x: number,
-  y: number,
-  z: number,
-  targetX: number,
-  targetY: number,
-  targetZ: number,
-): WideFovWarmupPose {
-  const dx = targetX - x;
-  const dy = targetY - y;
-  const dz = targetZ - z;
-  return {
-    x,
-    y,
-    z,
-    yaw: Math.atan2(dx, dz),
-    pitch: Math.atan2(-dy, Math.hypot(dx, dz)),
-  };
-}
 
 const TEARDOWN_WARMUP_POSES: readonly WideFovWarmupPose[] = [
   // Pass 1: Southwest corner wide sweep across Lee Chemicals compound
@@ -159,14 +142,6 @@ function isToolId(value: unknown): value is ToolId {
   return typeof value === "string" && (VALID_TOOL_IDS as readonly string[]).includes(value);
 }
 
-function finiteNumber(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
 function applyStickCurve(raw: number): number {
   const mag = Math.min(1, Math.abs(raw));
   if (mag <= 0) {
@@ -246,8 +221,7 @@ export class TeardownSceneController {
   private currentFov = BASE_CAMERA_FOV;
   private chaseCamYaw = 0;
   private lastActiveVehicleId: string | null = null;
-  private shakeTime = 0;
-  private shakeIntensity = 0;
+  private readonly shake = new CameraShake();
   private lastWorldRevision = -1;
   private readonly titleTargetVec = new Vector3();
   private readonly chaseTargetVec = new Vector3();
@@ -682,10 +656,7 @@ export class TeardownSceneController {
   }
 
   private getActiveInputMode(): InputMode {
-    return resolveLoadingInputMode(this.context.input, this.debugInputModeOverride) ===
-      "keyboard-mouse"
-      ? "keyboard-mouse"
-      : "xbox";
+    return this.debugInputModeOverride ?? getActiveInputMode(this.context.input);
   }
 
   private latchIfTriggerHeld(): void {
@@ -733,11 +704,6 @@ export class TeardownSceneController {
     this.context.returnToLauncher();
   }
 
-  private addCameraShake(intensity: number, durationSec: number): void {
-    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
-    this.shakeTime = Math.max(this.shakeTime, durationSec);
-  }
-
   private handleSimEvents(events: readonly SimEvent[]): void {
     if (events.length === 0) {
       return;
@@ -748,7 +714,7 @@ export class TeardownSceneController {
     for (const ev of events) {
       switch (ev.type) {
         case "explosion":
-          this.addCameraShake(0.055, 0.36);
+          this.shake.add(0.055, 0.36);
           this.context.input.rumble?.({
             durationMs: 280,
             strongMagnitude: 0.95,
@@ -756,7 +722,7 @@ export class TeardownSceneController {
           });
           break;
         case "vehicle-ram":
-          this.addCameraShake(0.03 * Math.max(0.4, ev.intensity), 0.22);
+          this.shake.add(0.03 * Math.max(0.4, ev.intensity), 0.22);
           this.context.input.rumble?.({
             durationMs: 180,
             strongMagnitude: Math.min(1, 0.4 + ev.intensity * 0.6),
@@ -764,7 +730,7 @@ export class TeardownSceneController {
           });
           break;
         case "voxel-break":
-          this.addCameraShake(ev.count >= 6 ? 0.018 : 0.01, 0.12);
+          this.shake.add(ev.count >= 6 ? 0.018 : 0.01, 0.12);
           this.context.input.rumble?.({
             durationMs: ev.count >= 6 ? 130 : 75,
             strongMagnitude: ev.count >= 6 ? 0.55 : 0.28,
@@ -773,7 +739,7 @@ export class TeardownSceneController {
           break;
         case "tool-use":
           if (ev.tool === "shotgun") {
-            this.addCameraShake(0.024, 0.14);
+            this.shake.add(0.024, 0.14);
             this.context.input.rumble?.({
               durationMs: 120,
               strongMagnitude: 0.65,
@@ -802,7 +768,7 @@ export class TeardownSceneController {
           });
           break;
         case "alarm-triggered":
-          this.addCameraShake(0.024, 0.24);
+          this.shake.add(0.024, 0.24);
           this.context.input.rumble?.({
             durationMs: 260,
             strongMagnitude: 0.8,
@@ -829,7 +795,7 @@ export class TeardownSceneController {
           this.pointerLock.release();
           break;
         case "mission-failed":
-          this.addCameraShake(0.03, 0.24);
+          this.shake.add(0.03, 0.24);
           this.context.input.rumble?.({
             durationMs: 300,
             strongMagnitude: 0.9,
@@ -940,17 +906,17 @@ export class TeardownSceneController {
     let shakePitch = 0;
     let shakeYaw = 0;
     let shakeRoll = 0;
-    if (this.shakeTime > 0 && !this.frozen && this.sim.mode === "playing" && !this.isPaused) {
-      this.shakeTime = Math.max(0, this.shakeTime - dt);
-      const decay =
-        this.shakeIntensity * (this.shakeTime > 0 ? Math.min(1, this.shakeTime * 5.5) : 0);
-      const t = this.shakeTime * 52;
+    if (
+      this.shake.remainingSec > 0 &&
+      !this.frozen &&
+      this.sim.mode === "playing" &&
+      !this.isPaused
+    ) {
+      const decay = this.shake.advance(dt, 5.5);
+      const t = this.shake.remainingSec * 52;
       shakePitch = Math.sin(t * 1.3) * decay;
       shakeYaw = Math.cos(t * 1.7) * decay * 0.7;
       shakeRoll = Math.sin(t * 2.1) * decay * 0.85;
-      if (this.shakeTime === 0) {
-        this.shakeIntensity = 0;
-      }
     }
 
     // 2. Third-person vehicle chase camera (authentic Teardown driving perspective)
@@ -1077,8 +1043,7 @@ export class TeardownSceneController {
 
     if (this.sim.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = this.sim.worldRevision;
-      this.shakeTime = 0;
-      this.shakeIntensity = 0;
+      this.shake.reset();
       this.titleOrbitPhase = 0;
       this.currentEyeHeight = this.sim.player.crouching ? PLAYER_EYE_CROUCH : PLAYER_EYE_STAND;
       this.currentFov = BASE_CAMERA_FOV;
@@ -1510,8 +1475,7 @@ export class TeardownSceneController {
         resetVisualPhase: () => {
           this.visualPhase = 0;
           this.titleOrbitPhase = 0;
-          this.shakeTime = 0;
-          this.shakeIntensity = 0;
+          this.shake.reset();
           this.worldRenderer.resetVisualPhase();
           this.entities3d.resetVisualPhase();
           this.syncPresentation(0, []);

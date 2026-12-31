@@ -1,3 +1,5 @@
+import { clamp01, smoothstep01 } from "../../shared/gameMath.ts";
+
 export type KillCamVariant =
   "rib-lift" | "head-tilt-slash" | "back-lunge" | "sedan-slam" | "wall-pin";
 
@@ -109,15 +111,6 @@ export interface KillCamFramePose {
   readonly camera: KillCamCameraGoal;
 }
 
-function clamp01(t: number): number {
-  return Math.max(0, Math.min(1, t));
-}
-
-function smoothstep(t: number): number {
-  const c = clamp01(t);
-  return c * c * (3 - 2 * c);
-}
-
 function easeOutCubic(t: number): number {
   const c = clamp01(t);
   const inv = 1 - c;
@@ -191,7 +184,7 @@ function buildRibLiftPose(cam: KillCamState, p: number): KillCamFramePose {
 
   if (p < 0.22) {
     // Phase 1: Grab collar with left hand & thrust kitchen knife cleanly forward-upward into ribs
-    const t = smoothstep(p / 0.22);
+    const t = smoothstep01(p / 0.22);
     victimX = lerp(cam.victimStartX, holdX, t);
     victimZ = lerp(cam.victimStartZ, holdZ, t);
     victimYaw = lerpRad(cam.victimStartYaw, faceKillerYaw, t);
@@ -204,7 +197,7 @@ function buildRibLiftPose(cam: KillCamState, p: number): KillCamFramePose {
     victimArmRX = lerp(0, -0.85, t);
   } else if (p < 0.62) {
     // Phase 2: The classic Myers rib-lift — elbow low, forearm thrusting UPWARD into ribs while hoisting victim 0.52m aloft
-    const t = smoothstep((p - 0.22) / 0.4);
+    const t = smoothstep01((p - 0.22) / 0.4);
     victimY = lerp(0, 0.52, easeOutCubic(t));
     const kick = Math.sin((p - 0.22) * 26) * (1 - t * 0.65);
     victimLegLX = 0.22 + kick * 0.36;
@@ -220,10 +213,10 @@ function buildRibLiftPose(cam: KillCamState, p: number): KillCamFramePose {
     killerArmRZ = 0;
     killerTorsoX = lerp(0.08, -0.04, t);
     // Iconic cold Myers head tilt studying victim aloft
-    killerHeadZ = lerp(0, 0.3, smoothstep((p - 0.32) / 0.28));
+    killerHeadZ = lerp(0, 0.3, smoothstep01((p - 0.32) / 0.28));
   } else if (p < 0.76) {
     // Phase 3: Hold aloft briefly, then rip knife free to the side
-    const t = smoothstep((p - 0.62) / 0.14);
+    const t = smoothstep01((p - 0.62) / 0.14);
     victimY = lerp(0.52, 0.46, t);
     victimLegLX = 0.28;
     victimLegRX = 0.18;
@@ -242,7 +235,7 @@ function buildRibLiftPose(cam: KillCamState, p: number): KillCamFramePose {
     // Phase 4: Victim drops & crumples lifelessly to pavement
     const t = (p - 0.76) / 0.24;
     const drop = easeInQuad(Math.min(1, t * 1.45));
-    const fallRot = smoothstep(t);
+    const fallRot = smoothstep01(t);
     victimX = holdX + fwdX * (fallRot * 0.3);
     victimZ = holdZ + fwdZ * (fallRot * 0.3);
     victimY = lerp(0.46, 0.16, drop);
@@ -250,7 +243,7 @@ function buildRibLiftPose(cam: KillCamState, p: number): KillCamFramePose {
     victimArmLZ = 0.48;
     victimArmRZ = -0.48;
 
-    const relax = smoothstep(t);
+    const relax = smoothstep01(t);
     killerArmLX = lerp(-1.45, -0.05, relax);
     killerArmRX = lerp(-0.35, -0.26, relax);
     killerArmRZ = lerp(-0.48, -0.2, relax);
@@ -312,7 +305,7 @@ function buildRibLiftPose(cam: KillCamState, p: number): KillCamFramePose {
       originX: midX,
       originZ: midZ,
       desiredX: midX + rightX * camSide + fwdX * camFwd,
-      desiredY: lerp(1.38, 1.55, smoothstep(p)),
+      desiredY: lerp(1.38, 1.55, smoothstep01(p)),
       desiredZ: midZ + rightZ * camSide + fwdZ * camFwd,
       lookX: midX,
       lookY: lerp(1.32, 1.62, Math.sin(p * Math.PI)),
@@ -351,7 +344,7 @@ function buildHeadTiltSlashPose(cam: KillCamState, p: number): KillCamFramePose 
 
   if (p < 0.26) {
     // Phase 1: Spin victim around by the shoulder while drawing the kitchen knife back & high
-    const t = smoothstep(p / 0.26);
+    const t = smoothstep01(p / 0.26);
     victimX = lerp(cam.victimStartX, standX, t);
     victimZ = lerp(cam.victimStartZ, standZ, t);
     victimYaw = lerpRad(cam.victimStartYaw, faceKillerYaw, easeOutCubic(t));
@@ -381,7 +374,7 @@ function buildHeadTiltSlashPose(cam: KillCamState, p: number): KillCamFramePose 
     killerTorsoY = lerp(-0.42, 0.52, t);
   } else if (p < 0.74) {
     // Phase 3: Victim staggers back and drops flat onto their back
-    const t = smoothstep((p - 0.48) / 0.26);
+    const t = smoothstep01((p - 0.48) / 0.26);
     victimYaw = faceKillerYaw;
     victimX = standX + fwdX * lerp(0.24, 0.72, t);
     victimZ = standZ + fwdZ * lerp(0.24, 0.72, t);
@@ -398,7 +391,7 @@ function buildHeadTiltSlashPose(cam: KillCamState, p: number): KillCamFramePose 
     killerTorsoY = lerp(0.52, 0, t);
   } else {
     // Phase 4: Cold Myers close-up head tilt gazing down at victim
-    const t = smoothstep((p - 0.74) / 0.26);
+    const t = smoothstep01((p - 0.74) / 0.26);
     victimYaw = faceKillerYaw;
     victimX = standX + fwdX * 0.72;
     victimZ = standZ + fwdZ * 0.72;
@@ -411,7 +404,7 @@ function buildHeadTiltSlashPose(cam: KillCamState, p: number): KillCamFramePose 
   }
 
   // Front-3/4 camera that smoothly pushes closer onto The Shape's white mask for the head tilt
-  const push = smoothstep((p - 0.5) / 0.5);
+  const push = smoothstep01((p - 0.5) / 0.5);
   const camFwd = lerp(2.85, 1.95, push);
   const camSide = lerp(-1.45, -0.78, push);
 
@@ -500,7 +493,7 @@ function buildBackLungePose(cam: KillCamState, p: number): KillCamFramePose {
 
   if (p < 0.26) {
     // Phase 1: Clamp victim from behind & draw blade back cleanly at waist level
-    const t = smoothstep(p / 0.26);
+    const t = smoothstep01(p / 0.26);
     victimX = lerp(cam.victimStartX, pinX, t);
     victimZ = lerp(cam.victimStartZ, pinZ, t);
     killerArmLX = lerp(0, -1.25, t);
@@ -525,7 +518,7 @@ function buildBackLungePose(cam: KillCamState, p: number): KillCamFramePose {
     victimArmRX = lerp(-0.5, -1.45, t);
   } else if (p < 0.74) {
     // Phase 3: Yank blade out & shove victim forward
-    const t = smoothstep((p - 0.54) / 0.2);
+    const t = smoothstep01((p - 0.54) / 0.2);
     killerArmLX = lerp(-1.28, -0.95, t);
     killerArmRX = lerp(-0.88, -0.32, t);
     killerArmRZ = lerp(0, -0.48, t);
@@ -538,7 +531,7 @@ function buildBackLungePose(cam: KillCamState, p: number): KillCamFramePose {
     victimTorsoX = lerp(-0.36, 0.25, t);
   } else {
     // Phase 4: Victim pitches face-down onto the street; Shape steps back coldly
-    const t = smoothstep((p - 0.74) / 0.26);
+    const t = smoothstep01((p - 0.74) / 0.26);
     victimX = pinX + fwdX * lerp(0.45, 0.72, t);
     victimZ = pinZ + fwdZ * lerp(0.45, 0.72, t);
     victimY = lerp(0, 0.16, t);
@@ -612,7 +605,7 @@ function buildBackLungePose(cam: KillCamState, p: number): KillCamFramePose {
       desiredY: lerp(1.52, 1.44, p),
       desiredZ: midZ + rightZ * camSide + fwdZ * camFwd,
       lookX: midX + fwdX * 0.25,
-      lookY: lerp(1.36, 1.15, smoothstep((p - 0.65) / 0.35)),
+      lookY: lerp(1.36, 1.15, smoothstep01((p - 0.65) / 0.35)),
       lookZ: midZ + fwdZ * 0.25,
     },
   };
@@ -689,7 +682,7 @@ function buildSedanSlamPose(cam: KillCamState, p: number): KillCamFramePose {
     killerTorsoX = lerp(0.08, 0.2, t);
   } else if (p < 0.44) {
     // Phase 2: Pin victim's collar flat on hood with left hand while drawing knife back horizontally (fully visible in frame!)
-    const t = smoothstep((p - 0.26) / 0.18);
+    const t = smoothstep01((p - 0.26) / 0.18);
     victimX = victimFootOnHoodX;
     victimZ = victimFootOnHoodZ;
     victimY = hoodY + 0.12;
@@ -725,7 +718,7 @@ function buildSedanSlamPose(cam: KillCamState, p: number): KillCamFramePose {
     killerTorsoY = lerp(-0.44, 0.26, t);
   } else if (p < 0.8) {
     // Phase 4: Rip blade cleanly back out & tilt head over the hood
-    const t = smoothstep((p - 0.64) / 0.16);
+    const t = smoothstep01((p - 0.64) / 0.16);
     victimX = victimFootOnHoodX;
     victimZ = victimFootOnHoodZ;
     victimY = hoodY + 0.1;
@@ -741,7 +734,7 @@ function buildSedanSlamPose(cam: KillCamState, p: number): KillCamFramePose {
     killerHeadZ = lerp(0, 0.28, t);
   } else {
     // Phase 5: Victim slumps lifelessly across the hood (zero hood-clipping!) while Shape steps back coldly
-    const t = smoothstep((p - 0.8) / 0.2);
+    const t = smoothstep01((p - 0.8) / 0.2);
     victimX = victimFootOnHoodX + carFwdX * (t * 0.14);
     victimZ = victimFootOnHoodZ + carFwdZ * (t * 0.14);
     victimY = hoodY + 0.08;
@@ -808,10 +801,10 @@ function buildSedanSlamPose(cam: KillCamState, p: number): KillCamFramePose {
       originX: chestOnHoodX,
       originZ: chestOnHoodZ,
       desiredX: chestOnHoodX + carFwdX * 3.4 - fwdX * (0.55 + sideBias * 0.25),
-      desiredY: lerp(2.15, 1.9, smoothstep(p)),
+      desiredY: lerp(2.15, 1.9, smoothstep01(p)),
       desiredZ: chestOnHoodZ + carFwdZ * 3.4 - fwdZ * (0.55 + sideBias * 0.25),
       lookX: chestOnHoodX - fwdX * 0.18,
-      lookY: lerp(1.22, 1.06, smoothstep(p)),
+      lookY: lerp(1.22, 1.06, smoothstep01(p)),
       lookZ: chestOnHoodZ - fwdZ * 0.18,
     },
   };
@@ -874,7 +867,7 @@ function buildWallPinPose(cam: KillCamState, p: number): KillCamFramePose {
     killerTorsoX = lerp(0.06, -0.04, t);
   } else if (p < 0.68) {
     // Phase 2: Iconic 1978 Myers wall-pin — forearm thrusting UPWARD pinning them aloft while Shape slowly tilts head
-    const t = smoothstep((p - 0.34) / 0.34);
+    const t = smoothstep01((p - 0.34) / 0.34);
     victimY = 0.56;
     victimTorsoX = -0.06;
     const twitch = Math.sin((p - 0.34) * 18) * (1 - t) * 0.16;
@@ -890,11 +883,11 @@ function buildWallPinPose(cam: KillCamState, p: number): KillCamFramePose {
     // Slow eerie Myers double-tilt studying the pinned victim
     killerHeadZ =
       t < 0.55
-        ? lerp(0, -0.34, smoothstep(t / 0.55))
-        : lerp(-0.34, 0.28, smoothstep((t - 0.55) / 0.45));
+        ? lerp(0, -0.34, smoothstep01(t / 0.55))
+        : lerp(-0.34, 0.28, smoothstep01((t - 0.55) / 0.45));
   } else if (p < 0.8) {
     // Phase 3: Rip the kitchen knife free & begin stepping back to give victim room to collapse
-    const t = smoothstep((p - 0.68) / 0.12);
+    const t = smoothstep01((p - 0.68) / 0.12);
     victimY = 0.52;
     victimArmLX = -0.22;
     victimArmRX = -0.22;
@@ -908,7 +901,7 @@ function buildWallPinPose(cam: KillCamState, p: number): KillCamFramePose {
     killerHeadZ = 0.24;
   } else {
     // Phase 4: Shape steps clear back & watches victim slide down the wall and slump forward cleanly onto the floor
-    const t = smoothstep((p - 0.8) / 0.2);
+    const t = smoothstep01((p - 0.8) / 0.2);
     victimX = pinX - fwdX * (t * 0.22);
     victimZ = pinZ - fwdZ * (t * 0.22);
     victimY = lerp(0.52, 0.16, easeInQuad(t));
@@ -928,8 +921,8 @@ function buildWallPinPose(cam: KillCamState, p: number): KillCamFramePose {
   // Side-3/4 camera strictly on the clear room/yard side of the wall (-fwd) showing the upward thrust into abdomen!
   const roomOriginX = pinX - fwdX * 0.72;
   const roomOriginZ = pinZ - fwdZ * 0.72;
-  const camBack = lerp(1.15, 1.65, smoothstep(p));
-  const camSide = lerp(2.35, 1.95, smoothstep(p));
+  const camBack = lerp(1.15, 1.65, smoothstep01(p));
+  const camSide = lerp(2.35, 1.95, smoothstep01(p));
 
   return {
     progress: p,
@@ -977,7 +970,7 @@ function buildWallPinPose(cam: KillCamState, p: number): KillCamFramePose {
       originX: roomOriginX,
       originZ: roomOriginZ,
       desiredX: roomOriginX - fwdX * camBack + rightX * camSide,
-      desiredY: lerp(1.42, 1.56, smoothstep(p)),
+      desiredY: lerp(1.42, 1.56, smoothstep01(p)),
       desiredZ: roomOriginZ - fwdZ * camBack + rightZ * camSide,
       lookX: pinX - fwdX * 0.24,
       lookY: lerp(1.48, 1.56, Math.sin(p * Math.PI)),

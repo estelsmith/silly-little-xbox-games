@@ -1,4 +1,11 @@
 import {
+  clamp,
+  finiteOrZero,
+  lookDirection,
+  nextLcgState,
+  randomFromLcg,
+} from "../../shared/gameMath.ts";
+import {
   ATLAN_PLAYER_START_POS,
   BASE_FOV_RAD,
   BOSS_PIT_PLAYER_START_POS,
@@ -95,13 +102,10 @@ import {
   type UpgradeModifiers,
 } from "./progression.ts";
 import {
-  clamp,
   computeStereoPan,
   findDestructibleBarricadeHit,
   findMantleTarget,
-  finiteOrZero,
   getBaseFloorY,
-  getLookDirection,
   getSupportFloorY,
   getZoneAtZ,
   getZoneHalfWidthAtZ,
@@ -604,8 +608,8 @@ export class HellbreakerSimulation {
   }
 
   private nextRandom(): number {
-    this.rngState = (Math.imul(this.rngState, 1664525) + 1013904223) >>> 0;
-    return this.rngState / 0x100000000;
+    this.rngState = nextLcgState(this.rngState);
+    return randomFromLcg(this.rngState);
   }
 
   private pushEvent(event: SimEvent): void {
@@ -1589,7 +1593,7 @@ export class HellbreakerSimulation {
 
   private launchShieldThrow(): void {
     const p = this.player;
-    const dir = getLookDirection(p.yaw, p.pitch);
+    const dir = lookDirection(p.yaw, p.pitch);
     const origin: Vec3 = {
       x: p.x + dir.x * 0.7,
       y: p.y + PLAYER_EYE_HEIGHT - 0.15 + dir.y * 0.7,
@@ -2261,7 +2265,7 @@ export class HellbreakerSimulation {
       y: p.y + PLAYER_EYE_HEIGHT - 0.1,
       z: p.z,
     };
-    const centerDir = getLookDirection(p.yaw, p.pitch);
+    const centerDir = lookDirection(p.yaw, p.pitch);
 
     // Shooting the cracked Iron Siege Gate at close/medium range shatters it cleanly
     if (
@@ -3160,7 +3164,7 @@ export class HellbreakerSimulation {
           dirY = ty / len;
           dirZ = tz / len;
         } else {
-          const look = getLookDirection(p.yaw, p.pitch);
+          const look = lookDirection(p.yaw, p.pitch);
           dirX = look.x;
           dirY = look.y;
           dirZ = look.z;
@@ -5236,7 +5240,7 @@ export class HellbreakerSimulation {
     this.slowMoTimer = PARRY_SLOWMO_SEC;
     this.timeScale = this.sliders.gameSpeed * PARRY_SLOWMO_SCALE;
 
-    const dir = getLookDirection(p.yaw, p.pitch);
+    const dir = lookDirection(p.yaw, p.pitch);
     const impactPos: Vec3 = {
       x: p.x + dir.x * 2.4,
       y: p.y + PLAYER_EYE_HEIGHT - 0.15 + dir.y * 2.4,

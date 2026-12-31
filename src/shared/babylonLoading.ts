@@ -1,3 +1,5 @@
+import { getActiveInputMode, type ActiveDeviceReader } from "./hudDom.ts";
+import { clamp01Finite } from "./gameMath.ts";
 import { appendInlineHintElements } from "./xboxIcons.ts";
 
 export type LoadingInputMode = "xbox" | "gamepad" | "keyboard-mouse";
@@ -140,6 +142,27 @@ export interface WideFovWarmupPose {
   readonly fov?: number;
 }
 
+/** A warmup pose at `(x, y, z)` that looks at the target point. */
+export function createWarmupPose(
+  x: number,
+  y: number,
+  z: number,
+  targetX: number,
+  targetY: number,
+  targetZ: number,
+): WideFovWarmupPose {
+  const dx = targetX - x;
+  const dy = targetY - y;
+  const dz = targetZ - z;
+  return {
+    x,
+    y,
+    z,
+    yaw: Math.atan2(dx, dz),
+    pitch: Math.atan2(-dy, Math.hypot(dx, dz)),
+  };
+}
+
 export interface WideFovShaderWarmupOptions {
   readonly warmupFov?: number;
   readonly poses?: readonly WideFovWarmupPose[];
@@ -148,12 +171,7 @@ export interface WideFovShaderWarmupOptions {
   readonly isCancelled?: () => boolean;
 }
 
-export interface LoadingInputReaderLike {
-  getLastActiveBinding?(): { readonly kind: string } | null | undefined;
-  getSnapshot(): { readonly gamepadConnected: boolean };
-}
-
-export interface StartupSessionInputLike extends LoadingInputReaderLike {
+export interface StartupSessionInputLike extends ActiveDeviceReader {
   getSnapshot(): {
     readonly gamepadConnected: boolean;
     readonly justPressed: {
@@ -522,13 +540,6 @@ function sanitizeLoadingGameId(rawGameId: string): string {
   return sanitized.length > 0 ? sanitized : "game";
 }
 
-function clampProgress(value: number): number {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
-  return Math.max(0, Math.min(1, value));
-}
-
 function formatScaleX(clamped: number): string {
   return String(Math.round(clamped * 10000) / 10000);
 }
@@ -854,7 +865,7 @@ export class BabylonLoadingOverlay {
 
     this.setVisible(true);
 
-    const clamped = clampProgress(state.progress);
+    const clamped = clamp01Finite(state.progress);
     const pct = Math.round(clamped * 100);
     if (pct !== this.lastPct && this.pctEl) {
       this.lastPct = pct;
@@ -1061,17 +1072,10 @@ export function runWideFovShaderWarmup(
 }
 
 export function resolveLoadingInputMode(
-  input: LoadingInputReaderLike,
+  input: ActiveDeviceReader,
   debugOverride?: LoadingInputMode | null,
 ): LoadingInputMode {
-  if (debugOverride !== undefined && debugOverride !== null) {
-    return debugOverride;
-  }
-  const activeBinding = input.getLastActiveBinding?.();
-  if (activeBinding) {
-    return activeBinding.kind === "gamepad" ? "xbox" : "keyboard-mouse";
-  }
-  return input.getSnapshot().gamepadConnected ? "xbox" : "keyboard-mouse";
+  return debugOverride ?? getActiveInputMode(input);
 }
 
 export function createBabylonStartupSession(
@@ -1172,7 +1176,7 @@ export function createBabylonStartupSession(
       if (!loading || disposed || aborted) {
         return;
       }
-      currentProgress = clampProgress(progress);
+      currentProgress = clamp01Finite(progress);
       currentStage = stageLabel;
       currentDetail = detailLabel;
       overlay?.update(

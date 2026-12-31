@@ -1,3 +1,4 @@
+import { clampFinite, nextLcgState, randomFromLcg } from "../../shared/gameMath.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import {
   ALL_DINO_STATS,
@@ -583,7 +584,7 @@ function getMeleeWindupSeconds(dino: MutableDino): number {
   if (dino.isBoss) {
     return BOSS_WINDUP_SECONDS;
   }
-  const size = clamp((DINO_SPECIES_SPECS[dino.species].radius - 0.65) / 1.6, 0, 1, 0);
+  const size = clampFinite((DINO_SPECIES_SPECS[dino.species].radius - 0.65) / 1.6, 0, 1, 0);
   return MELEE_WINDUP_MIN_SECONDS + (MELEE_WINDUP_MAX_SECONDS - MELEE_WINDUP_MIN_SECONDS) * size;
 }
 
@@ -892,13 +893,6 @@ function createDefaultToolDurability(): Record<ToolTierId, number> {
   };
 }
 
-function clamp(value: number, min: number, max: number, fallback = min): number {
-  if (!Number.isFinite(value)) {
-    return fallback;
-  }
-  return Math.max(min, Math.min(max, value));
-}
-
 function wrapAngle(angle: number): number {
   if (!Number.isFinite(angle)) {
     return 0;
@@ -908,7 +902,7 @@ function wrapAngle(angle: number): number {
 
 function lerpAngle(current: number, target: number, t: number): number {
   const diff = wrapAngle(target - current);
-  return wrapAngle(current + diff * clamp(t, 0, 1));
+  return wrapAngle(current + diff * clampFinite(t, 0, 1));
 }
 
 export function createIdleSimInput(): SimInputFrame {
@@ -1441,8 +1435,8 @@ export class PrimalSimulation {
   }
 
   private nextRandom(): number {
-    this.prngState = (this.prngState * 1664525 + 1013904223) >>> 0;
-    return this.prngState / 4294967296;
+    this.prngState = nextLcgState(this.prngState);
+    return randomFromLcg(this.prngState);
   }
 
   private originOf(dino: MutableDino): {
@@ -1460,8 +1454,8 @@ export class PrimalSimulation {
   }
 
   private nextVocalRandom(): number {
-    this.vocalPrngState = (this.vocalPrngState * 1664525 + 1013904223) >>> 0;
-    return this.vocalPrngState / 4294967296;
+    this.vocalPrngState = nextLcgState(this.vocalPrngState);
+    return randomFromLcg(this.vocalPrngState);
   }
 
   private emitDinoVocal(dino: MutableDino, cue: DinoVocalCue): void {
@@ -1857,19 +1851,19 @@ export class PrimalSimulation {
 
     this.playerYaw = saved.player.yaw;
     this.playerPitch = saved.player.pitch;
-    this.hp = clamp(saved.player.hp, 1, this.getPlayerMaxHp());
-    this.stamina = clamp(saved.player.stamina, 0, this.getPlayerMaxStamina());
-    this.food = clamp(saved.player.food, 0, PLAYER_MAX_FOOD);
-    this.water = clamp(saved.player.water, 0, PLAYER_MAX_WATER);
-    this.oxygen = clamp(
+    this.hp = clampFinite(saved.player.hp, 1, this.getPlayerMaxHp());
+    this.stamina = clampFinite(saved.player.stamina, 0, this.getPlayerMaxStamina());
+    this.food = clampFinite(saved.player.food, 0, PLAYER_MAX_FOOD);
+    this.water = clampFinite(saved.player.water, 0, PLAYER_MAX_WATER);
+    this.oxygen = clampFinite(
       saved.player.oxygen ?? this.getPlayerMaxOxygen(),
       0,
       this.getPlayerMaxOxygen(),
     );
-    this.torpor = clamp(saved.player.torpor ?? 0, 0, PLAYER_MAX_TORPOR);
+    this.torpor = clampFinite(saved.player.torpor ?? 0, 0, PLAYER_MAX_TORPOR);
     this.isUnconscious = this.torpor >= PLAYER_KO_TORPOR_THRESHOLD;
     this.cameraView = saved.player.cameraView ?? "first-person";
-    this.xpBoostTimer = clamp(saved.player.xpBoostTimer ?? 0, 0, 1800);
+    this.xpBoostTimer = clampFinite(saved.player.xpBoostTimer ?? 0, 0, 1800);
     this.level = saved.player.level;
     this.xp = saved.player.xp;
     this.blueprintPoints = saved.player.blueprintPoints;
@@ -1877,7 +1871,7 @@ export class PrimalSimulation {
     this.hasFlakArmor = Boolean(saved.player.hasFlakArmor);
     this.hasParasaurSaddle = saved.player.hasParasaurSaddle;
     this.hasApexSaddle = saved.player.hasApexSaddle;
-    this.selectedSlot = clamp(saved.player.selectedSlot, 0, HOTBAR_SLOT_COUNT - 1, 0);
+    this.selectedSlot = clampFinite(saved.player.selectedSlot, 0, HOTBAR_SLOT_COUNT - 1, 0);
     this.hasPick = saved.player.hasPick;
     this.hasMetalPick = Boolean(saved.player.hasMetalPick);
     this.hasHatchet = saved.player.hasHatchet;
@@ -1890,7 +1884,7 @@ export class PrimalSimulation {
     this.hasCrossbow = Boolean(saved.player.hasCrossbow);
     this.hasWaterskin = Boolean(saved.player.hasWaterskin);
     this.waterskinCharges = this.hasWaterskin
-      ? clamp(saved.player.waterskinCharges ?? 0, 0, MAX_WATERSKIN_CHARGES, 0)
+      ? clampFinite(saved.player.waterskinCharges ?? 0, 0, MAX_WATERSKIN_CHARGES, 0)
       : 0;
     this.spearCount = saved.player.spearCount;
     this.tranqArrowCount = saved.player.tranqArrowCount;
@@ -1900,7 +1894,7 @@ export class PrimalSimulation {
       for (const tool of DURABLE_TOOLS) {
         const dur = saved.player.toolDurability[tool];
         if (dur !== undefined) {
-          this.toolDurability[tool] = clamp(dur, 0, 100, 100);
+          this.toolDurability[tool] = clampFinite(dur, 0, 100, 100);
         }
       }
     }
@@ -1909,19 +1903,19 @@ export class PrimalSimulation {
     for (const key of ALL_RESOURCE_IDS) {
       this.resources[key] = countOf(saved.resources, key);
     }
-    this.playerSpoilage.rawMeatTimer = clamp(
+    this.playerSpoilage.rawMeatTimer = clampFinite(
       saved.player.rawMeatSpoilTimer ?? 0,
       0,
       PLAYER_RAW_MEAT_SPOIL_SECONDS,
       0,
     );
-    this.playerSpoilage.cookedMeatTimer = clamp(
+    this.playerSpoilage.cookedMeatTimer = clampFinite(
       saved.player.cookedMeatSpoilTimer ?? 0,
       0,
       PLAYER_COOKED_MEAT_SPOIL_SECONDS,
       0,
     );
-    this.playerSpoilage.berryTimer = clamp(
+    this.playerSpoilage.berryTimer = clampFinite(
       saved.player.berrySpoilTimer ?? 0,
       0,
       PLAYER_BERRY_SPOIL_SECONDS,
@@ -1967,7 +1961,7 @@ export class PrimalSimulation {
     });
     this.liftStructuresOntoFoundations();
     this.restorePlayerPosition(saved.player.x, saved.player.y, saved.player.z);
-    this.artifactCaveRespawn = clamp(
+    this.artifactCaveRespawn = clampFinite(
       saved.artifactCaveRespawn ?? 0,
       0,
       ARTIFACT_CAVE_RESPAWN_SECONDS,
@@ -2065,7 +2059,7 @@ export class PrimalSimulation {
   private getRestingPlayerY(x: number, y: number, z: number): number {
     const terrainY = sampleTerrainHeight(x, z);
     if (terrainY <= WATER_Y - 0.85) {
-      return clamp(y, terrainY + 0.35, WATER_Y - 0.65, WATER_Y - 0.65);
+      return clampFinite(y, terrainY + 0.35, WATER_Y - 0.65, WATER_Y - 0.65);
     }
     return this.getPlayerFloorY(x, z, y);
   }
@@ -2136,8 +2130,8 @@ export class PrimalSimulation {
       ? Math.max(groundY + 0.45, Math.min(WATER_Y - 0.9, groundY + 0.5))
       : this.getDinoFloorY(dino, saved.x, saved.z);
     dino.yaw = saved.yaw;
-    dino.hp = clamp(saved.hp, 1, dino.maxHp);
-    dino.stamina = clamp(saved.stamina, 0, dino.maxStamina);
+    dino.hp = clampFinite(saved.hp, 1, dino.maxHp);
+    dino.stamina = clampFinite(saved.stamina, 0, dino.maxStamina);
     dino.tameProgress = 100;
     dino.saddled = saved.saddled || this.hasSaddleFor(dino.species);
     dino.saddleArmor = saved.saddleArmor ?? (dino.saddled ? 25 : 0);
@@ -2617,13 +2611,13 @@ export class PrimalSimulation {
         const rz = this.playerZ + dirZ * d;
         const groundY = Math.max(sampleTerrainHeight(rx, rz), WATER_Y);
         if (ry <= groundY) {
-          return clamp(d, minDist, maxDist, 16);
+          return clampFinite(d, minDist, maxDist, 16);
         }
       }
       return maxDist;
     }
-    const upwardBoost = clamp(this.playerPitch / 0.5, 0, 1, 0);
-    return clamp(16 + upwardBoost * (maxDist - 16), minDist, maxDist, 16);
+    const upwardBoost = clampFinite(this.playerPitch / 0.5, 0, 1, 0);
+    return clampFinite(16 + upwardBoost * (maxDist - 16), minDist, maxDist, 16);
   }
 
   executeWhistleOption(opt: WhistleWheelOption, moveToDistance?: number): void {
@@ -2692,7 +2686,7 @@ export class PrimalSimulation {
     if (opt === "move-to") {
       const dist =
         moveToDistance !== undefined && Number.isFinite(moveToDistance)
-          ? clamp(moveToDistance, 4, 48, 16)
+          ? clampFinite(moveToDistance, 4, 48, 16)
           : this.computeAimTerrainDistance(6, 36);
       const rawX = this.playerX + Math.sin(this.playerYaw) * dist;
       const rawZ = this.playerZ + Math.cos(this.playerYaw) * dist;
@@ -4373,7 +4367,7 @@ export class PrimalSimulation {
   // ============================================================================
 
   step(dt: number, input: SimInputFrame): void {
-    const safeDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.1);
+    const safeDt = clampFinite(Number.isFinite(dt) ? dt : 0, 0, 0.1);
     if (safeDt <= 0) {
       return;
     }
@@ -4524,7 +4518,12 @@ export class PrimalSimulation {
       const safeYawDelta = Number.isFinite(input.lookYawDelta) ? input.lookYawDelta : 0;
       const safePitchDelta = Number.isFinite(input.lookPitchDelta) ? input.lookPitchDelta : 0;
       this.playerYaw = wrapAngle(this.playerYaw + safeYawDelta);
-      this.playerPitch = clamp(this.playerPitch + safePitchDelta, MIN_PITCH_RAD, MAX_PITCH_RAD, 0);
+      this.playerPitch = clampFinite(
+        this.playerPitch + safePitchDelta,
+        MIN_PITCH_RAD,
+        MAX_PITCH_RAD,
+        0,
+      );
     }
 
     // Movement (mounted, unconscious, or on-foot)
@@ -4929,7 +4928,7 @@ export class PrimalSimulation {
         if (!dino.tamed && dino.attackTimer > 0 && snoutDist > minDist && dist > 0.05) {
           // The head is down while biting: clear the space in front of it as well as the body
           const facing = (dx * Math.sin(dino.yaw) + dz * Math.cos(dino.yaw)) / dist;
-          minDist += (snoutDist - minDist) * clamp((facing - 0.55) / 0.35, 0, 1, 0);
+          minDist += (snoutDist - minDist) * clampFinite((facing - 0.55) / 0.35, 0, 1, 0);
         }
         if (dist >= minDist) {
           continue;
@@ -5114,8 +5113,8 @@ export class PrimalSimulation {
     const prevUnderwater = this.underwater;
     const rawMoveY = Number.isFinite(input.moveY) ? input.moveY : 0;
     const rawMoveX = Number.isFinite(input.moveX) ? input.moveX : 0;
-    const forwardInput = clamp(-rawMoveY, -1, 1, 0);
-    const strafeInput = clamp(rawMoveX, -1, 1, 0);
+    const forwardInput = clampFinite(-rawMoveY, -1, 1, 0);
+    const strafeInput = clampFinite(rawMoveX, -1, 1, 0);
     const inputMag = Math.hypot(forwardInput, strafeInput);
     const normForward = inputMag > 1 ? forwardInput / inputMag : forwardInput;
     const normStrafe = inputMag > 1 ? strafeInput / inputMag : strafeInput;
@@ -5357,8 +5356,8 @@ export class PrimalSimulation {
     const spec = DINO_SPECIES_SPECS[mount.species];
     const rawMoveY = Number.isFinite(input.moveY) ? input.moveY : 0;
     const rawMoveX = Number.isFinite(input.moveX) ? input.moveX : 0;
-    const forwardInput = clamp(-rawMoveY, -1, 1, 0);
-    const strafeInput = clamp(rawMoveX, -1, 1, 0);
+    const forwardInput = clampFinite(-rawMoveY, -1, 1, 0);
+    const strafeInput = clampFinite(rawMoveX, -1, 1, 0);
     const inputMag = Math.hypot(forwardInput, strafeInput);
 
     if (inputMag > 0.1 || mount.chargeTimer > 0) {
@@ -5433,7 +5432,7 @@ export class PrimalSimulation {
           } else {
             mount.vy = vertVel;
           }
-          mount.y = clamp(mount.y + vertVel * dt, nextFloorY, 46, nextFloorY);
+          mount.y = clampFinite(mount.y + vertVel * dt, nextFloorY, 46, nextFloorY);
           const drain = wantsSprint ? 18 : mag > 0.1 ? 9 : 5;
           mount.stamina = Math.max(0, mount.stamina - drain * dt);
           if (
@@ -6045,7 +6044,7 @@ export class PrimalSimulation {
 
   private handlePrimaryUse(isPress: boolean, aimDrawProgress?: number): void {
     const tool = this.getActiveTool();
-    const draw = clamp(aimDrawProgress ?? 1, 0, 1, 1);
+    const draw = clampFinite(aimDrawProgress ?? 1, 0, 1, 1);
     const drawSpeedMult = 0.45 + 0.55 * draw;
     const drawPowerMult = 0.4 + 0.6 * draw;
 
@@ -7474,7 +7473,7 @@ export class PrimalSimulation {
           const spec = DINO_SPECIES_SPECS[dino.species];
           const t =
             segLenSq > 1e-8
-              ? clamp(((dino.x - prevX) * segX + (dino.z - prevZ) * segZ) / segLenSq, 0, 1, 1)
+              ? clampFinite(((dino.x - prevX) * segX + (dino.z - prevZ) * segZ) / segLenSq, 0, 1, 1)
               : 1;
           const closestX = prevX + segX * t;
           const closestY = prevY + (proj.y - prevY) * t;
@@ -8055,7 +8054,7 @@ export class PrimalSimulation {
       if (spec.aquatic) {
         const seabedY = sampleTerrainHeight(dino.x, dino.z) + 0.5;
         const targetY = Math.max(seabedY, Math.min(WATER_Y - 1.0, dino.swimTargetY));
-        const climb = clamp(targetY - dino.y, -4 * dt, 4 * dt, 0);
+        const climb = clampFinite(targetY - dino.y, -4 * dt, 4 * dt, 0);
         dino.y = Math.max(seabedY, dino.y + climb);
       }
       this.stepDinoPresence(dino, Math.hypot(dino.x - prevX, dino.z - prevZ));
@@ -9474,7 +9473,7 @@ export class PrimalSimulation {
         }
         const forwardX = Math.sin(dino.yaw);
         const forwardZ = Math.cos(dino.yaw);
-        const along = clamp(-(dx * forwardX + dz * forwardZ), 0, getSnoutReach(dino), 0);
+        const along = clampFinite(-(dx * forwardX + dz * forwardZ), 0, getSnoutReach(dino), 0);
         if (Math.hypot(dx + forwardX * along, dy, dz + forwardZ * along) > maxRange) {
           continue;
         }
@@ -9553,7 +9552,7 @@ export class PrimalSimulation {
       if (node.kind === "palm-tree") {
         const forwardAlongRay = Math.max(0, horizForward);
         const rayY = eyeY + (fy / Math.max(0.1, cosPitch)) * forwardAlongRay;
-        const targetY = clamp(rayY, node.y + 0.4, node.y + 3.4, node.y + 1.4);
+        const targetY = clampFinite(rayY, node.y + 0.4, node.y + 3.4, node.y + 1.4);
         dy = targetY - eyeY;
       } else {
         const centerOffsetY =
@@ -9682,7 +9681,7 @@ export class PrimalSimulation {
     if (st.kind === "wall") {
       const cos = Math.cos(st.yaw);
       const sin = Math.sin(st.yaw);
-      const along = clamp(
+      const along = clampFinite(
         (this.playerX - st.x) * cos - (this.playerZ - st.z) * sin,
         -SNAP_GRID_SIZE * 0.5,
         SNAP_GRID_SIZE * 0.5,
@@ -9690,9 +9689,9 @@ export class PrimalSimulation {
       );
       targetX = st.x + along * cos;
       targetZ = st.z - along * sin;
-      targetY = clamp(eyeY, st.y, st.y + MODULAR_WALL_HEIGHT, eyeY);
+      targetY = clampFinite(eyeY, st.y, st.y + MODULAR_WALL_HEIGHT, eyeY);
     } else if (st.kind !== "foundation" && st.kind !== "roof") {
-      targetY = clamp(eyeY, st.y, st.y + 2.4, eyeY);
+      targetY = clampFinite(eyeY, st.y, st.y + 2.4, eyeY);
     }
     const dx = targetX - this.playerX;
     const dy = targetY - eyeY;
@@ -10099,7 +10098,7 @@ export class PrimalSimulation {
     this.playerKnockVx = 0;
     this.playerKnockVz = 0;
     this.playerYaw = wrapAngle(yaw);
-    this.playerPitch = clamp(pitch, MIN_PITCH_RAD, MAX_PITCH_RAD, 0);
+    this.playerPitch = clampFinite(pitch, MIN_PITCH_RAD, MAX_PITCH_RAD, 0);
     this.onGround = this.playerY <= floorY + 0.05;
     this.wasAirborne = !this.onGround;
     this.airbornePeakY = this.playerY;
@@ -10120,12 +10119,12 @@ export class PrimalSimulation {
             ? Math.max(groundY + 0.5, WATER_Y - 1.5)
             : groundY;
         if (spec.flying && y !== null && Number.isFinite(y) && y > mountFloorY + 1.2) {
-          mount.y = clamp(y, mountFloorY, 46, mountFloorY);
+          mount.y = clampFinite(y, mountFloorY, 46, mountFloorY);
           mount.vy = 0;
           mount.flying = true;
           mount.speed = Math.max(mount.speed, spec.walkSpeed * 2.0);
         } else if (spec.aquatic && y !== null && Number.isFinite(y)) {
-          mount.y = clamp(y, groundY + 0.45, WATER_Y - 0.85, mountFloorY);
+          mount.y = clampFinite(y, groundY + 0.45, WATER_Y - 0.85, mountFloorY);
           mount.vy = 0;
         } else {
           mount.y = spec.flying ? mountFloorY : groundY;

@@ -1,4 +1,5 @@
 import { acquireAudioContext, subscribeVisibilityChange } from "../../shared/audio.ts";
+import { clampFinite } from "../../shared/gameMath.ts";
 import {
   type AudioBufferDecoder,
   type PlaySfxOptions,
@@ -620,15 +621,15 @@ export function computeVehicleTransmission(
   revBoost = 0,
   vehicleKind: VehicleKind = "maverick",
 ): { readonly gear: 1 | 2 | 3; readonly playbackRate: number } {
-  const safeSpeed = clamp(speedNorm, 0, 1);
-  const safeRev = clamp(revBoost, 0, 1);
+  const safeSpeed = clampFinite(speedNorm, 0, 1);
+  const safeRev = clampFinite(revBoost, 0, 1);
   const effectiveThrottle = Math.max(safeSpeed, safeRev);
   const kindMult = VEHICLE_ENGINE_PITCH_MULT[vehicleKind];
 
   if (inMud) {
     // Low-range mud lugging stays in 1st gear with labored torque curve
     const rate = (0.72 + effectiveThrottle * 0.44) * kindMult;
-    return { gear: 1, playbackRate: clamp(rate, 0.55, 1.8) };
+    return { gear: 1, playbackRate: clampFinite(rate, 0.55, 1.8) };
   }
 
   let gear: 1 | 2 | 3;
@@ -647,14 +648,7 @@ export function computeVehicleTransmission(
     baseRate = 1.08 + t * 0.36; // shift dip 1.28 -> 1.08, climbs to 1.44
   }
 
-  return { gear, playbackRate: clamp(baseRate * kindMult, 0.55, 1.85) };
-}
-
-function clamp(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.max(min, Math.min(max, value));
+  return { gear, playbackRate: clampFinite(baseRate * kindMult, 0.55, 1.85) };
 }
 
 /**
@@ -687,7 +681,7 @@ export function computeStereoPan(
   const rightX = Math.cos(listenerYaw);
   const rightZ = -Math.sin(listenerYaw);
   const dot = (dx * rightX + dz * rightZ) / dist;
-  return clamp(dot * 0.85, -0.85, 0.85);
+  return clampFinite(dot * 0.85, -0.85, 0.85);
 }
 
 /**
@@ -915,13 +909,13 @@ export class SludgeSquadAudio {
     readonly voice?: number;
   }): void {
     if (volumes.sfx !== undefined) {
-      this.sfxVolume = clamp(volumes.sfx, 0, 1);
+      this.sfxVolume = clampFinite(volumes.sfx, 0, 1);
     }
     if (volumes.music !== undefined) {
-      this.musicVolume = clamp(volumes.music, 0, 1);
+      this.musicVolume = clampFinite(volumes.music, 0, 1);
     }
     if (volumes.voice !== undefined) {
-      this.voiceVolume = clamp(volumes.voice, 0, 1);
+      this.voiceVolume = clampFinite(volumes.voice, 0, 1);
     }
     this.applyChannelBusVolumes();
   }
@@ -1176,7 +1170,7 @@ export class SludgeSquadAudio {
    */
   setLowHpHeartbeat(active: boolean, intensity = 1): void {
     this.heartbeatWanted = active;
-    this.heartbeatIntensity = clamp(intensity, 0, 1);
+    this.heartbeatIntensity = clampFinite(intensity, 0, 1);
 
     if (!active || this.pageHidden || this.muted || this.disposed) {
       this.stopHeartbeatLoopIfActive();
@@ -1202,10 +1196,10 @@ export class SludgeSquadAudio {
     vehicleKind?: VehicleKind,
   ): void {
     this.engineWanted = active;
-    this.engineSpeedNorm = clamp(speedNorm, 0, 1);
+    this.engineSpeedNorm = clampFinite(speedNorm, 0, 1);
     this.engineInMud = inMud;
     const revving = active && revBoost >= REV_BOOST_START && this.engineRevBoost < REV_BOOST_START;
-    this.engineRevBoost = clamp(revBoost, 0, 1);
+    this.engineRevBoost = clampFinite(revBoost, 0, 1);
     if (revving) {
       this.play("rev", 1, VEHICLE_ENGINE_PITCH_MULT[this.vehicleKind]);
     }
@@ -1426,7 +1420,7 @@ export class SludgeSquadAudio {
         this.playReloadStage(event.weapon, event.stage);
         break;
       case "range-target-hit": {
-        const streakRate = 1 + clamp(event.streak - 1, 0, 10) * 0.045;
+        const streakRate = 1 + clampFinite(event.streak - 1, 0, 10) * 0.045;
         this.play(
           "rangeTarget",
           event.headshot ? 1.2 : 1,
@@ -1464,8 +1458,8 @@ export class SludgeSquadAudio {
         break;
       case "player-land":
         this.groundSurface = event.surface;
-        this.play("land", 0.5 + 0.7 * clamp(event.impact, 0, 1));
-        this.play(STEP_SFX[event.surface], 1 + 0.5 * clamp(event.impact, 0, 1), 0.94);
+        this.play("land", 0.5 + 0.7 * clampFinite(event.impact, 0, 1));
+        this.play(STEP_SFX[event.surface], 1 + 0.5 * clampFinite(event.impact, 0, 1), 0.94);
         break;
       case "player-dodge":
         this.play("dodge");

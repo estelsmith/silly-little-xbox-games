@@ -23,6 +23,7 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
+import { findNamedAnimationGroup, hasWebGlContext } from "../../shared/babylonSceneUtils.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import { VFX_CAMPFIRE_FLAME_ASSET, VFX_SKY_BEAM_ASSET } from "./assets/assets.generated.ts";
 import { ALL_DINO_SPECIES, DINO_COLOR_PALETTES, DINO_SPECIES_SPECS, WATER_Y } from "./constants.ts";
@@ -798,14 +799,6 @@ function createCrossedQuadMesh(
   return mesh;
 }
 
-function canUseWebGlTexture(scene: Scene): boolean {
-  const engine = scene.getEngine();
-  if (!engine.getRenderingCanvas()) {
-    return false;
-  }
-  return Boolean(Reflect.get(engine, "_gl"));
-}
-
 /**
  * Computes a subtle, natural linear-RGB instanced color multiplier for a dinosaur's
  * color variant so underlying baked PBR scales, feather streaks, and stripes stay
@@ -1382,36 +1375,6 @@ function normalizeNodeForEuler(node: TransformNode): void {
 
 function matchesPartSuffix(name: string, suffix: string): boolean {
   return name === suffix || name.endsWith(`_${suffix}`);
-}
-
-function findNamedAnimationGroup(
-  groups: readonly AnimationGroup[],
-  targetName: "Idle" | "Walk" | "Run" | "Swim" | "Attack" | "Ride",
-): AnimationGroup | null {
-  const needle = targetName.toLowerCase();
-  const suffixUnderscore = `_${needle}`;
-  const suffixDash = `-${needle}`;
-  const suffixSpace = ` ${needle}`;
-  const suffixDot = `.${needle}`;
-  let fallbackMatch: AnimationGroup | null = null;
-  for (let i = 0; i < groups.length; i += 1) {
-    const ag = groups[i];
-    if (!ag) continue;
-    const lower = ag.name.trim().toLowerCase();
-    if (
-      lower === needle ||
-      lower.endsWith(suffixUnderscore) ||
-      lower.endsWith(suffixDash) ||
-      lower.endsWith(suffixSpace) ||
-      lower.endsWith(suffixDot)
-    ) {
-      return ag;
-    }
-    if (!fallbackMatch && lower.includes(needle)) {
-      fallbackMatch = ag;
-    }
-  }
-  return fallbackMatch;
 }
 
 function copyNodeTransform(target: TransformNode, source: TransformNode): void {
@@ -2154,7 +2117,7 @@ export class PrimalEntities3D {
     this.tranqTipMat = this.makeEmissiveMat("primal-tranq-tip-mat", "#4ef064", true);
     this.venomMat = this.makeEmissiveMat("primal-venom-mat", "#8cff38", true);
 
-    const isWebGl = canUseWebGlTexture(scene);
+    const isWebGl = hasWebGlContext(scene);
 
     // Photorealistic additive volumetric 1P/3P torch flame & rising ember materials (NullEngine-safe)
     const torchVolMat = new StandardMaterial("primal-vm-torch-flame-mat", scene);

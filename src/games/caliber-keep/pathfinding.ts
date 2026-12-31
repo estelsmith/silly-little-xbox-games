@@ -1,5 +1,6 @@
+import { segmentTouchesRect } from "../../shared/rayMath.ts";
 import { TILE_SIZE, WALL_MARGIN_BOTTOM, WALL_MARGIN_TOP, WALL_MARGIN_X } from "./constants.ts";
-import type { EnemyState, RectBox, RoomData } from "./types.ts";
+import type { EnemyState, RoomData } from "./types.ts";
 
 const DEFAULT_GRID_CAPACITY = 32 * 20;
 
@@ -295,69 +296,6 @@ export class RoomFlowField {
   }
 }
 
-function segmentIntersectsBox(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  box: RectBox,
-): boolean {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  let tMin = 0;
-  let tMax = 1;
-
-  if (Math.abs(dx) < 1e-8) {
-    if (x1 < box.x || x1 > box.x + box.w) {
-      return false;
-    }
-  } else {
-    const invDx = 1 / dx;
-    let t1 = (box.x - x1) * invDx;
-    let t2 = (box.x + box.w - x1) * invDx;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-    }
-    if (t2 < tMax) {
-      tMax = t2;
-    }
-    if (tMin > tMax) {
-      return false;
-    }
-  }
-
-  if (Math.abs(dy) < 1e-8) {
-    if (y1 < box.y || y1 > box.y + box.h) {
-      return false;
-    }
-  } else {
-    const invDy = 1 / dy;
-    let t1 = (box.y - y1) * invDy;
-    let t2 = (box.y + box.h - y1) * invDy;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-    }
-    if (t2 < tMax) {
-      tMax = t2;
-    }
-    if (tMin > tMax) {
-      return false;
-    }
-  }
-
-  return tMax >= 0 && tMin <= 1;
-}
-
 export function hasLineOfSight(
   room: RoomData,
   x1: number,
@@ -366,12 +304,12 @@ export function hasLineOfSight(
   y2: number,
 ): boolean {
   for (const box of room.pillarBoxes) {
-    if (segmentIntersectsBox(x1, y1, x2, y2, box)) {
+    if (segmentTouchesRect(x1, y1, x2, y2, box.x, box.x + box.w, box.y, box.y + box.h)) {
       return false;
     }
   }
   for (const box of room.voidBoxes) {
-    if (segmentIntersectsBox(x1, y1, x2, y2, box)) {
+    if (segmentTouchesRect(x1, y1, x2, y2, box.x, box.x + box.w, box.y, box.y + box.h)) {
       return false;
     }
   }

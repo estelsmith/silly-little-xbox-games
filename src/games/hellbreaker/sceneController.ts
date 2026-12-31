@@ -3,13 +3,15 @@ import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
 import {
   createFrameYielder,
+  type FrameYielder,
   muteSceneForLoading,
   nowPerfMs,
-  shouldUseProgressiveLoading,
-  type FrameYielder,
   type SceneRenderMuteHandle,
+  shouldUseProgressiveLoading,
 } from "../../shared/babylonLoading.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
+import { clamp, finiteNumber } from "../../shared/gameMath.ts";
+import { getActiveInputMode } from "../../shared/hudDom.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { StorageLike } from "../../shared/storage.ts";
@@ -239,14 +241,6 @@ function isSiegeZoneId(value: unknown): value is SiegeZoneId {
 
 function isPickupKind(value: unknown): value is PickupKind {
   return typeof value === "string" && (VALID_PICKUP_KINDS as readonly string[]).includes(value);
-}
-
-function finiteNumber(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
 }
 
 function applyStickCurve(raw: number): number {
@@ -896,11 +890,7 @@ export class HellbreakerSceneController {
     if (this.debugInputModeOverride !== null) {
       return this.debugInputModeOverride;
     }
-    const activeBinding = this.context.input.getLastActiveBinding?.();
-    if (activeBinding) {
-      return activeBinding.kind === "gamepad" ? "gamepad" : "keyboard-mouse";
-    }
-    return this.context.input.getSnapshot().gamepadConnected ? "gamepad" : "keyboard-mouse";
+    return getActiveInputMode(this.context.input) === "xbox" ? "gamepad" : "keyboard-mouse";
   }
 
   private resetWeaponWheelHoldState(): void {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createSeededRandom } from "../../shared/gameMath.ts";
 import { BOSSES, BREACH_UNLOCK_CATALOG, CHAMBERS, ENEMIES } from "./catalog.ts";
 import { pickBossEncounterForChamber, spawnBossEncounter, stepBossEnemy } from "./bossAi.ts";
 import {
@@ -21,7 +22,6 @@ import {
 } from "./constants.ts";
 import {
   circleIntersectsBox,
-  createRng,
   generateChamberFloor,
   getRoomDoorPosition,
   getRoomSpawnAfterDoor,
@@ -291,7 +291,7 @@ function createAiHarness(
   const damagePlayerSpy = vi.fn();
   const knockbackPlayerSpy = vi.fn();
   const shakeSpy = vi.fn();
-  const rng = createRng(options.seed ?? 4242);
+  const rng = createSeededRandom(options.seed ?? 4242);
   const flowField = new RoomFlowField();
   flowField.rebuild(room, player.x, player.y);
 
@@ -1200,7 +1200,7 @@ describe("bossAi.ts (All 8 Boss Encounters / 9 BossKinds)", () => {
   it("picks valid boss encounters for all 5 Chambers", () => {
     const ch1 = new Set<BossEncounterId>();
     const ch2 = new Set<BossEncounterId>();
-    const rng = createRng(12345);
+    const rng = createSeededRandom(12345);
     for (let i = 0; i < 40; i += 1) {
       ch1.add(pickBossEncounterForChamber(1, rng));
       ch2.add(pickBossEncounterForChamber(2, rng));

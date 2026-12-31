@@ -1,5 +1,6 @@
 import { Actor, FontCache, Scene, vec, type Engine, type Query, type System } from "excalibur";
 import type { InputBinding } from "../../../shared/input.ts";
+import { advanceActorMotion, setCanvasCursor } from "../../../shared/scene2d.ts";
 import type { GameContext } from "../../../shared/types.ts";
 import { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
@@ -324,13 +325,6 @@ export class RiffAndReloadScene extends Scene {
     return slot === 1 ? this.player2 : this.player;
   }
 
-  private setCanvasCursor(cursor: "none" | "default"): void {
-    const engine = this.engine as Engine | undefined;
-    if (engine) {
-      engine.canvas.style.cursor = cursor;
-    }
-  }
-
   private syncCanvasCursor(): void {
     const showCursor =
       this.state.isLobby ||
@@ -338,7 +332,7 @@ export class RiffAndReloadScene extends Scene {
       this.state.isGameOver ||
       this.state.isChoosingPerk ||
       this.state.isDebugPanelPaused;
-    this.setCanvasCursor(showCursor ? "default" : "none");
+    setCanvasCursor(this.engine, showCursor ? "default" : "none");
   }
 
   private syncAudioPlayback(): void {
@@ -362,7 +356,7 @@ export class RiffAndReloadScene extends Scene {
     this.isActive = false;
     this.detachVisibilityListener();
     this.context.debug?.unregister("riff-and-reload");
-    this.setCanvasCursor("default");
+    setCanvasCursor(this.engine, "default");
     this.audio.dispose();
     this.activePlayersScratch.length = 0;
     this.spotlightTargetsScratch.playerPos = undefined;
@@ -463,19 +457,7 @@ export class RiffAndReloadScene extends Scene {
     for (const system of this.ecsSystems) {
       system.onUpdate(dtMs);
     }
-    const dtSec = dtMs / 1000;
-    for (const entity of this.world.entityManager.entities) {
-      if (!isLiveActor(entity)) {
-        continue;
-      }
-      if (entity.vel.x !== 0 || entity.vel.y !== 0) {
-        entity.pos.x += entity.vel.x * dtSec;
-        entity.pos.y += entity.vel.y * dtSec;
-      }
-      if (entity.angularVelocity !== 0) {
-        entity.rotation += entity.angularVelocity * dtSec;
-      }
-    }
+    advanceActorMotion(this.world.entityManager.entities, dtMs / 1000);
     if (wasFrozen || wasDebugPanelPaused) {
       this.state.isSimFrozen = wasFrozen;
       this.state.isDebugPanelPaused = wasDebugPanelPaused;

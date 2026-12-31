@@ -3,6 +3,7 @@ import {
   subscribeVisibilityChange,
   WebAudioLookaheadScheduler,
 } from "../../shared/audio.ts";
+import { clampFinite } from "../../shared/gameMath.ts";
 import {
   createSeededNoiseBuffer,
   rampParamSmooth,
@@ -465,25 +466,18 @@ const OBELISK_CHORDS: readonly (readonly number[])[] = [
   [220.0, 329.63, 493.88, 659.25],
 ];
 
-function clamp(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.max(min, Math.min(max, value));
-}
-
 function clampPan(pan: number | undefined): number | undefined {
   if (pan === undefined || !Number.isFinite(pan) || pan === 0) {
     return undefined;
   }
-  return clamp(pan, -0.8, 0.8);
+  return clampFinite(pan, -0.8, 0.8);
 }
 
 function clampGainScale(gainScale: number | undefined): number {
   if (gainScale === undefined || !Number.isFinite(gainScale)) {
     return 1;
   }
-  return clamp(gainScale, 0, 1);
+  return clampFinite(gainScale, 0, 1);
 }
 
 function isHeavyDino(species: DinoSpeciesId): boolean {
@@ -2360,7 +2354,7 @@ export class PrimalAudioEngine {
   private playFallDamage(amount: number): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    const gain = clamp(0.7 + amount * 0.012, 0.7, 1.05);
+    const gain = clampFinite(0.7 + amount * 0.012, 0.7, 1.05);
     if (
       this.tryBankClip("player-hurt", {
         rate: 0.86,
@@ -2559,7 +2553,7 @@ export class PrimalAudioEngine {
       return;
     }
     const base = this.lastUnderwater ? BANK_MUSIC_UNDERWATER_GAIN : BANK_MUSIC_GAIN;
-    const released = clamp(
+    const released = clampFinite(
       (ctx.currentTime - this.stingerDuckUntil) / STINGER_DUCK_RELEASE_SEC,
       0,
       1,
@@ -2821,9 +2815,9 @@ export class PrimalAudioEngine {
       return;
     }
 
-    const rawBeach = clamp(env.beachWeight, 0, 1);
-    const rawJungle = clamp(env.jungleWeight, 0, 1);
-    const rawHighland = clamp(env.highlandWeight ?? 0, 0, 1);
+    const rawBeach = clampFinite(env.beachWeight, 0, 1);
+    const rawJungle = clampFinite(env.jungleWeight, 0, 1);
+    const rawHighland = clampFinite(env.highlandWeight ?? 0, 0, 1);
     const biomeNorm = 1 / Math.max(1, rawBeach + rawJungle + rawHighland);
     // Equal-power weights: the overall bed keeps its level halfway between two biomes.
     const beachWeight = Math.sqrt(rawBeach * biomeNorm);
@@ -2855,10 +2849,10 @@ export class PrimalAudioEngine {
     const rainDryDuck = rainActive ? RAIN_DRY_JUNGLE_DUCK : 1;
 
     const campfireProx = Number.isFinite(env.campfireDistance)
-      ? clamp(1 - env.campfireDistance / CAMPFIRE_MAX_DIST_M, 0, 1)
+      ? clampFinite(1 - env.campfireDistance / CAMPFIRE_MAX_DIST_M, 0, 1)
       : 0;
     const obeliskProx = Number.isFinite(env.obeliskDistance)
-      ? clamp(1 - env.obeliskDistance / OBELISK_MAX_DIST_M, 0, 1)
+      ? clampFinite(1 - env.obeliskDistance / OBELISK_MAX_DIST_M, 0, 1)
       : 0;
     const lowHpActive =
       hpRatio !== undefined &&
@@ -2866,7 +2860,7 @@ export class PrimalAudioEngine {
       hpRatio > 0 &&
       hpRatio < CRITICAL_HP_RATIO;
     const severity = lowHpActive
-      ? clamp((CRITICAL_HP_RATIO - hpRatio) / CRITICAL_HP_RATIO, 0, 1)
+      ? clampFinite((CRITICAL_HP_RATIO - hpRatio) / CRITICAL_HP_RATIO, 0, 1)
       : 0;
 
     // South Beach (jungleWeight === 0) plays ONLY warm ocean waves: no cicada floor.

@@ -3,6 +3,7 @@ import {
   disconnectOnEnded,
   subscribeVisibilityChange,
 } from "../../shared/audio.ts";
+import { clampFinite } from "../../shared/gameMath.ts";
 import {
   SoundBank,
   type AudioBufferDecoder,
@@ -84,13 +85,6 @@ const MUSIC_GAIN_BRAWL = 0.72;
 const MUSIC_GAIN_CALM = 0.56;
 const AMBIENCE_GAIN_DEFAULT = 0.62;
 const SFX_GAIN_DEFAULT = 1.0;
-
-function clamp(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.max(min, Math.min(max, value));
-}
 
 function levelIdToMusicTheme(levelId: LevelId): LevelMusicTheme {
   if (levelId === "disco") {
@@ -850,7 +844,7 @@ export class BarSoundEngine {
     });
     this.sfxBank.playGroup("shell-clatter", {
       gain: 0.52 * spatial.gain,
-      pan: clamp(spatial.pan + 0.2, -0.85, 0.85),
+      pan: clampFinite(spatial.pan + 0.2, -0.85, 0.85),
       rateJitter: 0.09,
       cooldownSec: 0.12,
     });
@@ -1339,11 +1333,11 @@ export class BarSoundEngine {
       return;
     }
     const baseGain = this.brawlActive ? MUSIC_GAIN_BRAWL : MUSIC_GAIN_CALM;
-    const duckLevel = baseGain * Math.max(0.15, 1 - clamp(duckAmount, 0, 0.85));
+    const duckLevel = baseGain * Math.max(0.15, 1 - clampFinite(duckAmount, 0, 0.85));
     this.lastMusicBusGain = duckLevel;
     this.scenarioBank.setBusVolumes({ music: duckLevel });
     this.clearMusicDuckTimer();
-    const delayMs = Math.round(clamp(releaseSec, 0.18, 0.65) * 1000);
+    const delayMs = Math.round(clampFinite(releaseSec, 0.18, 0.65) * 1000);
     this.musicDuckTimer = setTimeout(() => {
       this.musicDuckTimer = null;
       if (this.disposed || !this.ctx || this.ctx.state !== "running") {
@@ -1375,8 +1369,8 @@ export class BarSoundEngine {
     const rightX = Math.cos(this.listenerYaw);
     const rightZ = -Math.sin(this.listenerYaw);
     const rawPan = (dx * rightX + dz * rightZ) / Math.max(1.2, dist);
-    const pan = clamp(rawPan, -0.85, 0.85);
-    const distanceGain = centeredBias ? 1.0 : clamp(1 / (1 + dist * 0.12), 0.22, 1.0);
+    const pan = clampFinite(rawPan, -0.85, 0.85);
+    const distanceGain = centeredBias ? 1.0 : clampFinite(1 / (1 + dist * 0.12), 0.22, 1.0);
     this.spatialScratch.pan = centeredBias && dist < 1.2 ? pan * 0.35 : pan;
     this.spatialScratch.gain = distanceGain;
     return this.spatialScratch;
@@ -1555,7 +1549,7 @@ export class BarSoundEngine {
     osc.frequency.exponentialRampToValueAtTime(Math.max(36, startHz * 0.45), now + durationSec);
 
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(clamp(peakGain, 0.001, 0.35), now + 0.006);
+    gain.gain.linearRampToValueAtTime(clampFinite(peakGain, 0.001, 0.35), now + 0.006);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
 
     osc.connect(gain);

@@ -1,4 +1,11 @@
 import {
+  clamp,
+  finiteOrZero,
+  lookDirection,
+  nextLcgState,
+  randomFromLcg,
+} from "../../shared/gameMath.ts";
+import {
   ALARM_DURATION_RELAXED,
   ALARM_DURATION_STANDARD,
   GRID_X,
@@ -84,23 +91,6 @@ export const EMPTY_FRAME_INPUT: FrameInput = Object.freeze({
   cycleToolDelta: 0,
   directToolSlot: null,
 });
-
-export function getLookDirection(yaw: number, pitch: number): Vec3 {
-  const cosPitch = Math.cos(pitch);
-  return {
-    x: Math.sin(yaw) * cosPitch,
-    y: -Math.sin(pitch),
-    z: Math.cos(yaw) * cosPitch,
-  };
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function finiteOrZero(v: number): number {
-  return Number.isFinite(v) ? v : 0;
-}
 
 function dist3(a: Vec3, b: Vec3): number {
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
@@ -227,8 +217,8 @@ export class TeardownSimulation {
   }
 
   private nextRand(): number {
-    this.rngState = (this.rngState * 1664525 + 1013904223) | 0;
-    return (this.rngState >>> 0) / 4294967296;
+    this.rngState = nextLcgState(this.rngState);
+    return randomFromLcg(this.rngState);
   }
 
   private showToast(text: string, duration = 2.6): void {
@@ -450,7 +440,7 @@ export class TeardownSimulation {
   getAimHit(maxDist = 18): VoxelRaycastHit {
     return this.world.raycast(
       this.getPlayerEyePos(),
-      getLookDirection(this.player.yaw, this.player.pitch),
+      lookDirection(this.player.yaw, this.player.pitch),
       maxDist,
     );
   }
@@ -1447,7 +1437,7 @@ export class TeardownSimulation {
     if (!tank || tank.exploded) {
       return;
     }
-    const dir = getLookDirection(this.player.yaw, this.player.pitch);
+    const dir = lookDirection(this.player.yaw, this.player.pitch);
     tank.carried = false;
     tank.vx = dir.x * 9.8 + this.player.vx * 0.25;
     tank.vy = dir.y * 9.8 + 2.6;
@@ -1553,7 +1543,7 @@ export class TeardownSimulation {
     this.toolCooldown = 0.36;
     this.player.swingTimer = 0.34;
     const eye = this.getPlayerEyePos();
-    const dir = getLookDirection(this.player.yaw, this.player.pitch);
+    const dir = lookDirection(this.player.yaw, this.player.pitch);
     const hit = this.world.raycast(eye, dir, 3.3);
     const hitTank = this.findPropaneOnRay(eye, dir, 3.2);
     const hitTankCloser =
@@ -1623,7 +1613,7 @@ export class TeardownSimulation {
     this.toolCooldown = 0.45;
     this.player.recoilTimer = 0.25;
     const eye = this.getPlayerEyePos();
-    const dir = getLookDirection(this.player.yaw, this.player.pitch);
+    const dir = lookDirection(this.player.yaw, this.player.pitch);
     const hitTank = this.findPropaneOnRay(eye, dir, 18);
     const hit = this.world.raycast(eye, dir, 18);
 
@@ -1690,7 +1680,7 @@ export class TeardownSimulation {
     this.torchTickAccum = 0;
 
     const eye = this.getPlayerEyePos();
-    const dir = getLookDirection(this.player.yaw, this.player.pitch);
+    const dir = lookDirection(this.player.yaw, this.player.pitch);
 
     const hit = this.world.raycast(eye, dir, 2.9);
     const hitTank = this.findPropaneOnRay(eye, dir, 2.8);
@@ -1774,7 +1764,7 @@ export class TeardownSimulation {
     }
     this.toolCooldown = 0.42;
     const eye = this.getPlayerEyePos();
-    const dir = getLookDirection(this.player.yaw, this.player.pitch);
+    const dir = lookDirection(this.player.yaw, this.player.pitch);
     const bomb: ThrownBomb = {
       id: this.nextEntityId++,
       x: eye.x + dir.x * 0.65,
@@ -1812,7 +1802,7 @@ export class TeardownSimulation {
     this.foamTickAccum = 0;
 
     const eye = this.getPlayerEyePos();
-    const dir = getLookDirection(this.player.yaw, this.player.pitch);
+    const dir = lookDirection(this.player.yaw, this.player.pitch);
     const hit = this.world.raycast(eye, dir, 6.0);
     const sprayCenter = hit.hit
       ? hit.point
@@ -1907,7 +1897,7 @@ export class TeardownSimulation {
       }
       if (tank.carried) {
         eye ??= this.getPlayerEyePos();
-        dir ??= getLookDirection(this.player.yaw, this.player.pitch);
+        dir ??= lookDirection(this.player.yaw, this.player.pitch);
         // Clamp carry distance against walls so the tank never clips through solid geometry
         const wallHit = this.world.raycast(eye, dir, 1.45);
         const holdDist = wallHit.hit ? Math.max(0.55, wallHit.distance - 0.35) : 1.35;

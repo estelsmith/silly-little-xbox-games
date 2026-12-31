@@ -5,6 +5,7 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CameraShake } from "../../shared/cameraShake.ts";
 import { DebugRegistry } from "../../shared/debug.ts";
 import type { InputAction } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
@@ -3359,11 +3360,9 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     h.controller.sim.spawnOrFocusDino("trex", { x: 4, z: -60 });
     const handled = vi.spyOn(h.controller.audio, "handleEvent");
     const shake = (): number =>
-      (h.controller as unknown as { shakeIntensity: number }).shakeIntensity;
+      (h.controller as unknown as { shake: { intensity: number } }).shake.intensity;
     const emit = (event: SimEvent): { shake: number; strong: number; call: unknown[] } => {
-      const internals = h.controller as unknown as { shakeIntensity: number; shakeTime: number };
-      internals.shakeIntensity = 0;
-      internals.shakeTime = 0;
+      (h.controller as unknown as { shake: CameraShake }).shake.reset();
       h.inputCtrl.rumble.mockClear();
       handled.mockClear();
       const drain = vi.spyOn(h.controller.sim, "drainEvents").mockReturnValueOnce([event]);

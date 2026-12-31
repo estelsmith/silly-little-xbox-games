@@ -1,3 +1,4 @@
+import { clamp, finiteOrZero } from "../../shared/gameMath.ts";
 import {
   MELEE_ANIM_SEC,
   MELEE_DAMAGES,
@@ -12,7 +13,6 @@ import {
   SHOTGUN_SPREAD_RAD,
   SHOTGUN_START_SHELLS,
 } from "./constants.ts";
-import { clamp, finiteOrZero } from "./simGeometry.ts";
 import type {
   AmmoPools,
   MeleeWeaponId,

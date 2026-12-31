@@ -4,6 +4,7 @@ import {
   handlePauseOverlayInput,
 } from "../../../shared/pauseOverlay.ts";
 import { detachNonLabelGraphics, flushSceneQueries } from "../../../shared/poolable.ts";
+import { setCanvasCursor, shakeCameraAround } from "../../../shared/scene2d.ts";
 import type { GameContext } from "../../../shared/types.ts";
 import { clearCachedUiFonts } from "../../../shared/ui.ts";
 import { CrossingAudioEngine } from "../audio/crossingAudio.ts";
@@ -247,7 +248,7 @@ export class HoppersCrossingScene extends Scene {
     this.state.persistRecords();
     this.camera.clearAllStrategies();
     this.camera.pos.setTo(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2);
-    this.setCanvasCursor("default");
+    setCanvasCursor(this.engine, "default");
   }
 
   override onPreUpdate(): void {
@@ -664,27 +665,20 @@ export class HoppersCrossingScene extends Scene {
   }
 
   private applyCameraShake(): void {
-    if (this.state.screenShakeSec > 0 && this.state.screenShakeMagnitude > 0) {
-      const mag = this.state.screenShakeMagnitude;
-      const ox = (Math.random() * 2 - 1) * mag;
-      const oy = (Math.random() * 2 - 1) * mag;
-      this.camera.pos.setTo(CROSSING_WIDTH / 2 + ox, CROSSING_HEIGHT / 2 + oy);
-    } else {
-      this.camera.pos.setTo(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2);
-    }
-  }
-
-  private setCanvasCursor(cursor: "none" | "default"): void {
-    const engine = this.engine as Engine | undefined;
-    if (engine) {
-      engine.canvas.style.cursor = cursor;
-    }
+    const { screenShakeMagnitude, screenShakeSec } = this.state;
+    shakeCameraAround(
+      this.camera,
+      CROSSING_WIDTH / 2,
+      CROSSING_HEIGHT / 2,
+      screenShakeMagnitude,
+      screenShakeSec,
+    );
   }
 
   private syncCanvasCursor(): void {
     const showCursor =
       this.state.isPaused || this.state.isGameOver || this.state.isDebugPanelPaused;
-    this.setCanvasCursor(showCursor ? "default" : "none");
+    setCanvasCursor(this.engine, showCursor ? "default" : "none");
   }
 
   private syncAudioPlayback(): void {

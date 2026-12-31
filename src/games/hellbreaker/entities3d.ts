@@ -15,6 +15,8 @@ import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
+import { canPaintTextures, findNamedAnimationGroup } from "../../shared/babylonSceneUtils.ts";
+import { clamp } from "../../shared/gameMath.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import { PALETTE, PICKUP_DESPAWN_WARN_SEC } from "./constants.ts";
 import { ENEMY_ARCHETYPES } from "./enemies.ts";
@@ -358,38 +360,6 @@ const EMPTY_GLB_JOINTS: EnemyGlbJoints = {
   mandibles: null,
 };
 
-function findNamedAnimationGroup(
-  groups: readonly AnimationGroup[],
-  targetName: "Idle" | "Walk" | "Attack",
-): AnimationGroup | null {
-  const needle = targetName.toLowerCase();
-  const suffixUnderscore = `_${needle}`;
-  const suffixDash = `-${needle}`;
-  const suffixSpace = ` ${needle}`;
-  const suffixDot = `.${needle}`;
-  let fallbackMatch: AnimationGroup | null = null;
-  for (let i = 0; i < groups.length; i += 1) {
-    const ag = groups[i];
-    if (!ag) {
-      continue;
-    }
-    const lower = ag.name.trim().toLowerCase();
-    if (
-      lower === needle ||
-      lower.endsWith(suffixUnderscore) ||
-      lower.endsWith(suffixDash) ||
-      lower.endsWith(suffixSpace) ||
-      lower.endsWith(suffixDot)
-    ) {
-      return ag;
-    }
-    if (!fallbackMatch && lower.includes(needle)) {
-      fallbackMatch = ag;
-    }
-  }
-  return fallbackMatch;
-}
-
 function stopAndResetAnimGroup(ag: AnimationGroup | null): void {
   if (!ag) {
     return;
@@ -533,24 +503,6 @@ interface HazardRig {
   readonly bubbles: readonly AcidBubbleRig[];
   inUse: boolean;
   lastKind: "acid-pool" | "fissure-burn" | null;
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function canCreateProceduralTexture(scene: Scene): boolean {
-  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
-    return false;
-  }
-  try {
-    const probe = document.createElement("canvas");
-    probe.width = 4;
-    probe.height = 4;
-    return probe.getContext("2d") !== null;
-  } catch {
-    return false;
-  }
 }
 
 function buildOrganicSplatterTexture(
@@ -1511,7 +1463,7 @@ export class HellbreakerEntities3d {
       createUnlitMaterial("hb-mat-pickup-fallback", scene, "#FFFFFF", 1),
     );
 
-    if (canCreateProceduralTexture(scene)) {
+    if (canPaintTextures(scene)) {
       const acidOuterTex = buildOrganicSplatterTexture(scene, "hb-tex-acid-outer", "acid-outer");
       const acidCoreTex = buildOrganicSplatterTexture(scene, "hb-tex-acid-core", "acid-core");
       const fissureOuterTex = buildOrganicSplatterTexture(

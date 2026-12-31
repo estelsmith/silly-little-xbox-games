@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
+import { wrapAngle } from "../../shared/gameMath.ts";
 import { createEmptyActionMap, type InputAction, type InputSnapshot } from "../../shared/input.ts";
 import {
   BAR_MEZZANINE_Y,
@@ -53,7 +54,6 @@ import {
   loadAllLevelRecords,
   loadBarRecords,
   saveBarRecord,
-  wrapAngle,
 } from "./simulation.ts";
 
 function makeInput(overrides?: {

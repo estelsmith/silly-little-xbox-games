@@ -1,3 +1,4 @@
+import { clamp01, createSeededRandom, smoothstep } from "../../shared/gameMath.ts";
 import {
   ISLAND_BOUNDARY_RADIUS,
   OBELISK_PLATEAU_Y,
@@ -104,15 +105,6 @@ export const DISTANT_OBELISKS: readonly {
 ];
 
 export const ISLAND_MAP_BOUNDS = { min: -110, max: 110 } as const;
-
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp01((x - edge0) / (edge1 - edge0));
-  return t * t * (3 - 2 * t);
-}
 
 /**
  * Centerline Z coordinate of the Emerald Jungle turquoise river at a given X.
@@ -252,16 +244,6 @@ export function computeIslandBoundaryPush(
     x: x * scale,
     z: z * scale,
     hitBoundary: true,
-  };
-}
-
-function createSeededRng(seed: number): () => number {
-  let state = seed >>> 0;
-  return (): number => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
@@ -420,7 +402,7 @@ function getNodeMaxHp(kind: ResourceNodeKind): number {
  * and ~10 underwater seabed silica-pearl clams, plus curated starter nodes around South Beach.
  */
 export function generateInitialResourceNodes(): readonly ResourceNodeSpec[] {
-  const rng = createSeededRng(0x41524b31);
+  const rng = createSeededRandom(0x41524b31);
   const nodes: ResourceNodeSpec[] = [];
   let nextIdx = 1;
 
@@ -565,7 +547,7 @@ export function generateInitialResourceNodes(): readonly ResourceNodeSpec[] {
   }
 
   // Unified harvestable groves (promoted from decorative groves into solid, collidable ResourceNodes)
-  const groveRng = createSeededRng(0x47524f56);
+  const groveRng = createSeededRandom(0x47524f56);
 
   // 1. Coastal South Beach palm groves (+32 target harvestable palms strictly inside z ∈ [-68, -31])
   const coastalPalmClusters: readonly (readonly [number, number, number])[] = [

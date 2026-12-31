@@ -1,4 +1,5 @@
 /** The run itself. `applyCommand` and `stepGame` are the only ways the scene changes a game. */
+import { nextRandom } from "../../../shared/gameMath.ts";
 import {
   BRAWL_LOOT_BONUS,
   BRAWL_LOSS_WATER,
@@ -101,7 +102,7 @@ import {
   removePart,
   validateParts,
 } from "./raft.ts";
-import { nextRandom, pickOne } from "./rng.ts";
+import { pickOne } from "./rng.ts";
 import { createSailing, hookTarget, stepSailing } from "./sailing.ts";
 import { countHoles, stepWater } from "./water.ts";
 

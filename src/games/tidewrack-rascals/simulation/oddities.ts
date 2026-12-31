@@ -1,7 +1,7 @@
 /** One-screen choices. The first option is always free. */
+import { nextRandom } from "../../../shared/gameMath.ts";
 import type { GameState, OddityId, SimEvent } from "../contracts.ts";
 import { changeCheer } from "./crew.ts";
-import { nextRandom } from "./rng.ts";
 
 interface OddityOption {
   readonly label: string;

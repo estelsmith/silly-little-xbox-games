@@ -1,5 +1,6 @@
 /** The anti-softlock rules from the plan, one block each: whatever happens, the game goes on. */
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { nextRandom } from "../../../shared/gameMath.ts";
 import {
   BRAWL_SEC,
   CHART_COLUMNS,
@@ -42,7 +43,7 @@ import {
   removePart,
   validateParts,
 } from "./raft.ts";
-import { nextRandom, randomInt } from "./rng.ts";
+import { randomInt } from "./rng.ts";
 import { CARELESS, COMPETENT, GOOD, IDLE, neutralIntent, playVoyage } from "./testBots.ts";
 import type { BotRun, BotSkill } from "./testBots.ts";
 import { applyCommand, createGameState, skipLeg, stepGame } from "./voyage.ts";

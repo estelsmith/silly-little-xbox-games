@@ -1,4 +1,5 @@
 /** A dig island: five suspicious mounds, two geese and a tide with an appointment. */
+import { nextRandom } from "../../../shared/gameMath.ts";
 import {
   DANGER_LOOT,
   DIG_BELL_SEC,
@@ -35,7 +36,7 @@ import type {
 } from "../contracts.ts";
 import { startHop, stepHop } from "./brawl.ts";
 import { regionSpec } from "./duel.ts";
-import { nextRandom, randomBetween, randomInt, shuffle } from "./rng.ts";
+import { randomBetween, randomInt, shuffle } from "./rng.ts";
 
 const BEACH_Y = 600;
 const HALF_TILE = 32;

@@ -20,6 +20,8 @@ import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Node } from "@babylonjs/core/node";
 import type { Scene } from "@babylonjs/core/scene";
+import { canPaintTextures } from "../../shared/babylonSceneUtils.ts";
+import { clamp01, lerp, smoothstep } from "../../shared/gameMath.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import { GRENADE_RELEASE_SEC, GRENADE_THROW_ANIM_SEC, WEAPON_SPECS } from "./constants.ts";
 import type { ToxicModelCatalog } from "./modelCatalog.ts";
@@ -809,19 +811,11 @@ function disposeIdleMergedGroup(group: IdleMergedGroup | null): void {
   group.mergedActive = false;
 }
 
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
     return 0;
   }
   return value < min ? min : value > max ? max : value;
-}
-
-function clamp01(value: number): number {
-  return value <= 0 ? 0 : value >= 1 ? 1 : value;
 }
 
 function createSpringAxis(): SpringAxis {
@@ -891,11 +885,6 @@ function stepSpring(
   return axis.value;
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp01((x - edge0) / (edge1 - edge0));
-  return t * t * (3 - 2 * t);
-}
-
 function easeInOutCubic(t: number): number {
   const u = clamp01(t);
   return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) * 0.5;
@@ -943,20 +932,6 @@ function trapezoid(a: number, b: number, c: number, d: number, x: number): numbe
     return 1 - smoothstep(c, d, x);
   }
   return 1;
-}
-
-function canCreateFlashTexture(scene: Scene): boolean {
-  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
-    return false;
-  }
-  try {
-    const probe = document.createElement("canvas");
-    probe.width = 4;
-    probe.height = 4;
-    return probe.getContext("2d") !== null;
-  } catch {
-    return false;
-  }
 }
 
 function detachQuaternion(node: TransformNode): TransformNode {
@@ -2471,7 +2446,7 @@ export class ToxicViewmodelRenderer {
     }
 
     // Lightweight 128x128 procedural Canvas 2D billowing world-space fire, optic & cast textures (headless-safe)
-    const hasFlashTextures = canCreateFlashTexture(scene);
+    const hasFlashTextures = canPaintTextures(scene);
     const flamePuffTex = hasFlashTextures ? createFlamePuffTexture(scene) : null;
     const smokeWispTex = hasFlashTextures ? createSmokeWispTexture(scene) : null;
     const emberSparkTex = hasFlashTextures ? createEmberSparkTexture(scene) : null;

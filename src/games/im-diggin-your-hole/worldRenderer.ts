@@ -26,6 +26,7 @@ import {
   type ConcurrentQueueHandle,
   type WideFovWarmupPose,
 } from "../../shared/babylonLoading.ts";
+import { clamp, lerp } from "../../shared/gameMath.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import type { ModelCatalogLoadOptions } from "../../shared/modelCatalog.ts";
 import {
@@ -162,14 +163,6 @@ const BACKYARD_WARMUP_POSES: readonly WideFovWarmupPose[] = [
 
 function compareLampSortEntries(a: LampSortEntry, b: LampSortEntry): number {
   return a.distSq - b.distSq;
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
 }
 
 function createSolidMat(

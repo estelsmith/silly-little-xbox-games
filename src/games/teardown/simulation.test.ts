@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { lookDirection } from "../../shared/gameMath.ts";
 import {
   ALARM_DURATION_RELAXED,
   ALARM_DURATION_STANDARD,
@@ -8,7 +9,7 @@ import {
   PLAYER_EYE_STAND,
   VOXEL_SIZE,
 } from "./constants.ts";
-import { EMPTY_FRAME_INPUT, getLookDirection, TeardownSimulation } from "./simulation.ts";
+import { EMPTY_FRAME_INPUT, TeardownSimulation } from "./simulation.ts";
 import { createDefaultTeardownSave } from "./storage.ts";
 import { VoxelMaterial, type FrameInput } from "./types.ts";
 
@@ -62,7 +63,7 @@ describe("TeardownSimulation", () => {
     expect(sim.player.y).toBeCloseTo(VOXEL_SIZE, 2);
 
     // Verify look direction math
-    expect(getLookDirection(0, 0)).toEqual({ x: 0, y: -0, z: 1 });
+    expect(lookDirection(0, 0)).toEqual({ x: 0, y: -0, z: 1 });
   });
 
   it("auto-steps up Villa Gordon stairs and supports walking up diagonal Plank Gun bridges", () => {

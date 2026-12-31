@@ -1,4 +1,5 @@
 import { type Actor, BoundingBox, type ExcaliburGraphicsContext } from "excalibur";
+import { nextLcgState, randomFromLcg } from "../../../shared/gameMath.ts";
 import { VecPool } from "../../../shared/vecPool.ts";
 import type { InkName } from "../art/palette.ts";
 import { createDrawnActor, paint, type SpriteHost } from "./entityPools.ts";
@@ -159,8 +160,8 @@ export class ScrapBatch {
   }
 
   private random(): number {
-    this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
-    return this.seed / 4294967296;
+    this.seed = nextLcgState(this.seed);
+    return randomFromLcg(this.seed);
   }
 
   private draw(ctx: ExcaliburGraphicsContext): void {

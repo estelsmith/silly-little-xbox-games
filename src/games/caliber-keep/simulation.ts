@@ -1,3 +1,4 @@
+import { createSeededRandom, nextLcgState, wrapAngle } from "../../shared/gameMath.ts";
 import {
   BREACH_CHAR_SPOTS,
   BREACH_KEEP_DOOR_POS,
@@ -92,7 +93,6 @@ import {
 import {
   circleIntersectsBox,
   clampToRoomInterior,
-  createRng,
   generateChamberFloor,
   getRoomSpawnAfterDoor,
   isCircleClearOfRoomObstacles,
@@ -323,17 +323,6 @@ function clampScalar(val: number, min: number, max: number): number {
   return val < min ? min : val > max ? max : val;
 }
 
-function normalizeAngle(rad: number): number {
-  let a = rad;
-  while (a > Math.PI) {
-    a -= Math.PI * 2;
-  }
-  while (a < -Math.PI) {
-    a += Math.PI * 2;
-  }
-  return a;
-}
-
 function clampPosToRoomInPlace(
   entity: { x: number; y: number },
   room: Pick<RoomData, "width" | "height">,
@@ -516,7 +505,7 @@ export class GungeonSimulation {
 
   constructor(seed = 1337) {
     this.seed = seed >>> 0 || 1337;
-    this.rng = createRng(this.seed);
+    this.rng = createSeededRandom(this.seed);
     this.breach = createWalkableBreachState(this.selectedGungeoneer);
     this.player = this.createInitialPlayer("marine");
     this.floor = generateChamberFloor(
@@ -745,12 +734,12 @@ export class GungeonSimulation {
     if (seed !== undefined) {
       this.seed = seed >>> 0 || 1337;
     } else {
-      this.seed = (this.seed * 1664525 + 1013904223) >>> 0 || 1337;
+      this.seed = nextLcgState(this.seed) || 1337;
     }
     if (unlockedGuns !== undefined) {
       this.unlockedGuns = [...unlockedGuns];
     }
-    this.rng = createRng(this.seed);
+    this.rng = createSeededRandom(this.seed);
     this.nextEntityId = 1;
     this.selectedGungeoneer = gungeoneerId;
     this.player = this.createInitialPlayer(gungeoneerId);
@@ -3593,7 +3582,7 @@ export class GungeonSimulation {
         if (dSq > bestDistSq) {
           continue;
         }
-        const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.aimAngle));
+        const diff = Math.abs(wrapAngle(Math.atan2(dy, dx) - p.aimAngle));
         if (diff <= 0.55 && hasLineOfSight(room, muzzleX, muzzleY, enemy.x, enemy.y)) {
           bestDistSq = dSq;
           bestTarget = enemy;
@@ -3826,7 +3815,7 @@ export class GungeonSimulation {
         if (dist > swingRadius + proj.radius) {
           continue;
         }
-        const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.aimAngle));
+        const diff = Math.abs(wrapAngle(Math.atan2(dy, dx) - p.aimAngle));
         if (diff <= halfArc || dist < PLAYER_RADIUS + 14) {
           proj.alive = false;
           deflected = true;
@@ -3877,7 +3866,7 @@ export class GungeonSimulation {
       if (dist > swingRadius + enemy.radius) {
         continue;
       }
-      const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.aimAngle));
+      const diff = Math.abs(wrapAngle(Math.atan2(dy, dx) - p.aimAngle));
       if (diff <= halfArc || dist < PLAYER_RADIUS + enemy.radius + 8) {
         const launchX = Math.cos(p.aimAngle);
         const launchY = Math.sin(p.aimAngle);
@@ -3917,7 +3906,7 @@ export class GungeonSimulation {
       const dx = brk.x - p.x;
       const dy = brk.y - p.y;
       if (dx * dx + dy * dy <= (swingRadius + BREAKABLE_RADIUS) ** 2) {
-        const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.aimAngle));
+        const diff = Math.abs(wrapAngle(Math.atan2(dy, dx) - p.aimAngle));
         if (diff <= halfArc) {
           this.breakBreakable(brk, room, events);
         }
@@ -3930,7 +3919,7 @@ export class GungeonSimulation {
       const dx = chest.x - p.x;
       const dy = chest.y - p.y;
       if (dx * dx + dy * dy <= (swingRadius + CHEST_RADIUS) ** 2) {
-        const diff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - p.aimAngle));
+        const diff = Math.abs(wrapAngle(Math.atan2(dy, dx) - p.aimAngle));
         if (diff <= halfArc) {
           if (chest.isMimic && !chest.mimicRevealed) {
             this.triggerChestMimic(chest, room, events);
@@ -7301,7 +7290,7 @@ export class GungeonSimulation {
     const speed = Math.hypot(proj.vx, proj.vy) || 1;
     const currentAngle = Math.atan2(proj.vy, proj.vx);
     const desiredAngle = Math.atan2(target.y - proj.y, target.x - proj.x);
-    const diff = normalizeAngle(desiredAngle - currentAngle);
+    const diff = wrapAngle(desiredAngle - currentAngle);
     const maxTurn = proj.homingStrength * dt;
     const nextAngle = currentAngle + Math.max(-maxTurn, Math.min(maxTurn, diff));
     proj.vx = Math.cos(nextAngle) * speed;
@@ -7313,7 +7302,7 @@ export class GungeonSimulation {
     const speed = Math.hypot(proj.vx, proj.vy) || 1;
     const currentAngle = Math.atan2(proj.vy, proj.vx);
     const desiredAngle = Math.atan2(p.y - proj.y, p.x - proj.x);
-    const diff = normalizeAngle(desiredAngle - currentAngle);
+    const diff = wrapAngle(desiredAngle - currentAngle);
     const maxTurn = proj.homingStrength * dt;
     const nextAngle = currentAngle + Math.max(-maxTurn, Math.min(maxTurn, diff));
     proj.vx = Math.cos(nextAngle) * speed;

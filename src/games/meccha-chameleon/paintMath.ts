@@ -1,3 +1,4 @@
+import { clamp, createSeededRandom } from "../../shared/gameMath.ts";
 import {
   BODY_ZONE_ORDER,
   BURIED_WARNING_THRESHOLD,
@@ -54,25 +55,11 @@ function hexNibble(code: number): number {
   return code <= 57 ? code - 48 : code - 55;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
 function clampByte(value: number): number {
   if (!Number.isFinite(value)) {
     return 0;
   }
   return Math.round(clamp(value, 0, 255));
-}
-
-function mulberry32(seed: number): () => number {
-  let state = seed >>> 0;
-  return (): number => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 /**
@@ -622,7 +609,7 @@ export function generateAiChameleonPaint(
   tier: "sloppy" | "clever" | "master",
   seed: number,
 ): ChameleonPaintState {
-  const rand = mulberry32(seed);
+  const rand = createSeededRandom(seed);
   let paint = createDefaultPaintState();
 
   if (tier === "master") {

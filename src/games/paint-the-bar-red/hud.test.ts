@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { formatClock } from "../../shared/hudDom.ts";
 import { FakeDocument } from "../../../tests/helpers/fakeDom.ts";
 import {
   BarHud,
   BarHudInputBridge,
   createBarHudInputFromSim,
-  formatBarClock,
   type BarHudInput,
   type BarHudSimOptions,
 } from "./hud.ts";
@@ -16,11 +16,11 @@ function createDomHarness() {
   return { doc, container: rawContainer as unknown as HTMLElement, rawContainer };
 }
 
-describe("formatBarClock", () => {
+describe("formatClock", () => {
   it("formats elapsed seconds as zero-padded MM:SS", () => {
-    expect(formatBarClock(0)).toBe("00:00");
-    expect(formatBarClock(65.9)).toBe("01:05");
-    expect(formatBarClock(-10)).toBe("00:00");
+    expect(formatClock(0)).toBe("00:00");
+    expect(formatClock(65.9)).toBe("01:05");
+    expect(formatClock(-10)).toBe("00:00");
   });
 });
 

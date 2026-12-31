@@ -5,13 +5,16 @@ import { Viewport } from "@babylonjs/core/Maths/math.viewport";
 import type { Scene } from "@babylonjs/core/scene";
 import {
   createFrameYielder,
+  type FrameYielder,
   muteSceneForLoading,
   nowPerfMs,
-  shouldUseProgressiveLoading,
-  type FrameYielder,
   type SceneRenderMuteHandle,
+  shouldUseProgressiveLoading,
 } from "../../shared/babylonLoading.ts";
+import { CameraShake } from "../../shared/cameraShake.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
+import { clamp01 } from "../../shared/gameMath.ts";
+import { getActiveInputMode } from "../../shared/hudDom.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { PointerLockController } from "../../shared/pointerLock.ts";
@@ -593,10 +596,6 @@ const DEATH_CONFIRM_LOCK_SECONDS = 0.8;
 const DEMOLISH_TAP_MAX_SECONDS = 0.35;
 const CONTAINER_SHORTCUT_RANGE_M = 5.2;
 
-function clamp01(value: number): number {
-  return value < 0 ? 0 : value > 1 ? 1 : value;
-}
-
 function computeDistanceGainScale(dist: number): number {
   if (!Number.isFinite(dist) || dist <= SPATIAL_ATTENUATION_NEAR_M) {
     return 1;
@@ -821,8 +820,7 @@ export class PrimalSceneController {
   private walkBobPhase = 0;
   private currentFov = BASE_CAMERA_FOV;
   private currentEyeHeight = PLAYER_EYE_HEIGHT;
-  private shakeTime = 0;
-  private shakeIntensity = 0;
+  private readonly shake = new CameraShake();
   private chaseCamInitialized = false;
   private chaseCamX = 0;
   private chaseCamY = 0;
@@ -1812,14 +1810,7 @@ export class PrimalSceneController {
   }
 
   private getActiveInputMode(): InputMode {
-    if (this.debugInputModeOverride !== null) {
-      return this.debugInputModeOverride;
-    }
-    const activeBinding = this.context.input.getLastActiveBinding?.();
-    if (activeBinding) {
-      return activeBinding.kind === "gamepad" ? "xbox" : "keyboard-mouse";
-    }
-    return this.context.input.getSnapshot().gamepadConnected ? "xbox" : "keyboard-mouse";
+    return this.debugInputModeOverride ?? getActiveInputMode(this.context.input);
   }
 
   private triggerReturnToLauncher(): void {
@@ -1829,11 +1820,6 @@ export class PrimalSceneController {
     this.returnedToLauncher = true;
     this.pointerLock.release();
     this.context.returnToLauncher();
-  }
-
-  private addCameraShake(intensity: number, durationSec: number): void {
-    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
-    this.shakeTime = Math.max(this.shakeTime, durationSec);
   }
 
   /** Distance-scaled shake + rumble for something that happened in the world. */
@@ -1848,7 +1834,7 @@ export class PrimalSceneController {
     if (falloff < 0.03) {
       return;
     }
-    this.addCameraShake(shakeIntensity * falloff, shakeSec);
+    this.shake.add(shakeIntensity * falloff, shakeSec);
     this.context.input.rumble?.({
       durationMs,
       weakMagnitude: weakMagnitude * falloff,
@@ -2022,7 +2008,7 @@ export class PrimalSceneController {
 
       switch (ev.type) {
         case "harvest-hit":
-          this.addCameraShake(ev.depleted ? 0.015 : 0.008, ev.depleted ? 0.14 : 0.09);
+          this.shake.add(ev.depleted ? 0.015 : 0.008, ev.depleted ? 0.14 : 0.09);
           this.context.input.rumble?.({
             durationMs: ev.depleted ? 150 : 80,
             weakMagnitude: ev.depleted ? 0.52 : 0.38,
@@ -2040,7 +2026,7 @@ export class PrimalSceneController {
           );
           break;
         case "punch-bruise":
-          this.addCameraShake(0.016, 0.13);
+          this.shake.add(0.016, 0.13);
           this.context.input.rumble?.({
             durationMs: 110,
             weakMagnitude: 0.55,
@@ -2124,7 +2110,7 @@ export class PrimalSceneController {
           this.playWorldImpact(this.getEventFalloff(ev, snap), 0.026, 0.22, 240, 0.6, 0.8);
           break;
         case "dino-tamed":
-          this.addCameraShake(0.018, 0.24);
+          this.shake.add(0.018, 0.24);
           this.context.input.rumble?.({
             durationMs: 260,
             weakMagnitude: 0.65,
@@ -2169,7 +2155,7 @@ export class PrimalSceneController {
           this.playWorldImpact(this.getBossSummonFalloff(snap), 0.048, 0.44, 420, 0.9, 1.0);
           break;
         case "boss-defeated":
-          this.addCameraShake(0.032, 0.36);
+          this.shake.add(0.032, 0.36);
           this.context.input.rumble?.({
             durationMs: 360,
             weakMagnitude: 0.75,
@@ -2177,7 +2163,7 @@ export class PrimalSceneController {
           });
           break;
         case "dino-mount":
-          this.addCameraShake(0.01, 0.1);
+          this.shake.add(0.01, 0.1);
           this.context.input.rumble?.({
             durationMs: 90,
             weakMagnitude: 0.35,
@@ -2185,7 +2171,7 @@ export class PrimalSceneController {
           });
           break;
         case "player-hurt":
-          this.addCameraShake(0.032, 0.22);
+          this.shake.add(0.032, 0.22);
           this.context.input.rumble?.({
             durationMs: 200,
             weakMagnitude: 0.72,
@@ -2193,7 +2179,7 @@ export class PrimalSceneController {
           });
           break;
         case "fall-damage":
-          this.addCameraShake(0.028, 0.2);
+          this.shake.add(0.028, 0.2);
           this.context.input.rumble?.({
             durationMs: 180,
             weakMagnitude: 0.65,
@@ -2201,7 +2187,7 @@ export class PrimalSceneController {
           });
           break;
         case "player-death":
-          this.addCameraShake(0.045, 0.35);
+          this.shake.add(0.045, 0.35);
           this.context.input.rumble?.({
             durationMs: 360,
             weakMagnitude: 0.9,
@@ -2213,7 +2199,7 @@ export class PrimalSceneController {
           break;
         case "place-structure":
         case "level-up":
-          this.addCameraShake(0.012, 0.14);
+          this.shake.add(0.012, 0.14);
           this.context.input.rumble?.({
             durationMs: 140,
             weakMagnitude: 0.45,
@@ -2221,7 +2207,7 @@ export class PrimalSceneController {
           });
           break;
         case "spear-break":
-          this.addCameraShake(0.018, 0.14);
+          this.shake.add(0.018, 0.14);
           this.context.input.rumble?.({
             durationMs: 130,
             weakMagnitude: 0.52,
@@ -2229,7 +2215,7 @@ export class PrimalSceneController {
           });
           break;
         case "field-journal":
-          this.addCameraShake(0.01, 0.16);
+          this.shake.add(0.01, 0.16);
           this.context.input.rumble?.({
             durationMs: 180,
             weakMagnitude: 0.45,
@@ -2251,7 +2237,7 @@ export class PrimalSceneController {
           });
           break;
         case "ascension":
-          this.addCameraShake(0.028, 0.4);
+          this.shake.add(0.028, 0.4);
           this.context.input.rumble?.({
             durationMs: 420,
             weakMagnitude: 0.8,
@@ -3824,17 +3810,12 @@ export class PrimalSceneController {
     let shakePitch = 0;
     let shakeYaw = 0;
     let shakeRoll = 0;
-    if (this.shakeTime > 0 && !this.frozen && snapshot.mode === "playing") {
-      this.shakeTime = Math.max(0, this.shakeTime - dt);
-      const decay =
-        this.shakeIntensity * (this.shakeTime > 0 ? Math.min(1, this.shakeTime * 5) : 0);
-      const t = this.shakeTime * 46;
+    if (this.shake.remainingSec > 0 && !this.frozen && snapshot.mode === "playing") {
+      const decay = this.shake.advance(dt, 5);
+      const t = this.shake.remainingSec * 46;
       shakePitch = Math.sin(t * 1.3) * decay;
       shakeYaw = Math.cos(t * 1.7) * decay * 0.7;
       shakeRoll = Math.sin(t * 2.1) * decay * 0.8;
-      if (this.shakeTime === 0) {
-        this.shakeIntensity = 0;
-      }
     }
 
     // 2. Third-person mounted dinosaur chase camera
@@ -4084,8 +4065,7 @@ export class PrimalSceneController {
       this.titleOrbitPhase = 0;
       this.walkBobPhase = 0;
       this.currentEyeHeight = PLAYER_EYE_HEIGHT;
-      this.shakeTime = 0;
-      this.shakeIntensity = 0;
+      this.shake.reset();
       this.whistleHoldTimer = 0;
       this.whistleWheelOpenedByHold = false;
       this.recentPlayerAttackTimer = 0;
@@ -4920,8 +4900,7 @@ export class PrimalSceneController {
         resetVisualPhase: () => {
           this.titleOrbitPhase = 0;
           this.walkBobPhase = 0;
-          this.shakeTime = 0;
-          this.shakeIntensity = 0;
+          this.shake.reset();
           this.elapsedSeconds = 0;
           this.sim.resetVisualPhase();
           this.flushAndSync(0);

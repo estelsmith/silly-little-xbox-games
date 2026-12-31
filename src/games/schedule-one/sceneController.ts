@@ -2,15 +2,17 @@ import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
 import {
-  createBabylonStartupSession,
-  runWideFovShaderWarmup,
-  shouldUseProgressiveLoading,
   type BabylonLoadingTheme,
   type BabylonStartupSession,
+  createBabylonStartupSession,
   type LoadingInputMode,
+  runWideFovShaderWarmup,
+  shouldUseProgressiveLoading,
   type WideFovWarmupPose,
 } from "../../shared/babylonLoading.ts";
+import { CameraShake } from "../../shared/cameraShake.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
+import { getActiveInputMode } from "../../shared/hudDom.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { PointerLockController } from "../../shared/pointerLock.ts";
 import type { StorageLike } from "../../shared/storage.ts";
@@ -250,8 +252,7 @@ export class ScheduleOneSceneController {
   private currentEyeHeight = EYE_HEIGHT_STAND;
   private currentFov = BASE_CAMERA_FOV;
   private titleOrbitPhase = 0;
-  private shakeTime = 0;
-  private shakeIntensity = 0;
+  private readonly shake = new CameraShake();
   private lastWorldRevision: number;
 
   // Bound DOM listener (detached strictly in dispose())
@@ -685,11 +686,7 @@ export class ScheduleOneSceneController {
     if (this.debugInputModeOverride !== null) {
       return this.debugInputModeOverride;
     }
-    const activeBinding = this.context.input.getLastActiveBinding?.();
-    if (activeBinding) {
-      return activeBinding.kind === "gamepad" ? "gamepad" : "keyboard";
-    }
-    return this.context.input.getSnapshot().gamepadConnected ? "gamepad" : "keyboard";
+    return getActiveInputMode(this.context.input) === "xbox" ? "gamepad" : "keyboard";
   }
 
   private triggerReturnToLauncher(): void {
@@ -702,11 +699,6 @@ export class ScheduleOneSceneController {
     this.context.returnToLauncher();
   }
 
-  private addCameraShake(intensity: number, durationSec: number): void {
-    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
-    this.shakeTime = Math.max(this.shakeTime, durationSec);
-  }
-
   private dispatchAudioRumbleAndShake(events: readonly SimEvent[]): void {
     if (events.length === 0) {
       return;
@@ -716,7 +708,7 @@ export class ScheduleOneSceneController {
     for (const ev of events) {
       switch (ev.type) {
         case "deal-completed":
-          this.addCameraShake(0.014, 0.16);
+          this.shake.add(0.014, 0.16);
           this.context.input.rumble?.({
             durationMs: ev.curfewBonus > 0 ? 220 : 170,
             weakMagnitude: 0.55,
@@ -724,7 +716,7 @@ export class ScheduleOneSceneController {
           });
           break;
         case "sample-accepted":
-          this.addCameraShake(0.01, 0.12);
+          this.shake.add(0.01, 0.12);
           this.context.input.rumble?.({
             durationMs: 120,
             weakMagnitude: 0.45,
@@ -732,7 +724,7 @@ export class ScheduleOneSceneController {
           });
           break;
         case "strain-mixed":
-          this.addCameraShake(ev.isNew ? 0.02 : 0.012, ev.isNew ? 0.22 : 0.14);
+          this.shake.add(ev.isNew ? 0.02 : 0.012, ev.isNew ? 0.22 : 0.14);
           this.context.input.rumble?.({
             durationMs: ev.isNew ? 220 : 120,
             weakMagnitude: ev.isNew ? 0.65 : 0.4,
@@ -740,7 +732,7 @@ export class ScheduleOneSceneController {
           });
           break;
         case "plant-harvest":
-          this.addCameraShake(0.008, 0.1);
+          this.shake.add(0.008, 0.1);
           this.context.input.rumble?.({
             durationMs: 110,
             weakMagnitude: 0.42,
@@ -755,7 +747,7 @@ export class ScheduleOneSceneController {
           });
           break;
         case "rank-up":
-          this.addCameraShake(0.018, 0.24);
+          this.shake.add(0.018, 0.24);
           this.context.input.rumble?.({
             durationMs: 260,
             weakMagnitude: 0.6,
@@ -763,7 +755,7 @@ export class ScheduleOneSceneController {
           });
           break;
         case "police-alert":
-          this.addCameraShake(ev.level >= 2 ? 0.024 : 0.012, ev.level >= 2 ? 0.22 : 0.14);
+          this.shake.add(ev.level >= 2 ? 0.024 : 0.012, ev.level >= 2 ? 0.22 : 0.14);
           this.context.input.rumble?.({
             durationMs: ev.level >= 2 ? 220 : 130,
             weakMagnitude: ev.level >= 2 ? 0.75 : 0.45,
@@ -771,7 +763,7 @@ export class ScheduleOneSceneController {
           });
           break;
         case "busted":
-          this.addCameraShake(0.04, 0.32);
+          this.shake.add(0.04, 0.32);
           this.context.input.rumble?.({
             durationMs: 320,
             weakMagnitude: 0.8,
@@ -780,7 +772,7 @@ export class ScheduleOneSceneController {
           break;
         case "jump":
           if (ev.onSkateboard) {
-            this.addCameraShake(0.01, 0.09);
+            this.shake.add(0.01, 0.09);
             this.context.input.rumble?.({
               durationMs: 75,
               weakMagnitude: 0.35,
@@ -862,17 +854,12 @@ export class ScheduleOneSceneController {
     let shakePitch = 0;
     let shakeYaw = 0;
     let shakeRoll = 0;
-    if (this.shakeTime > 0 && !snapshot.frozen && snapshot.mode === "playing") {
-      this.shakeTime = Math.max(0, this.shakeTime - dt);
-      const decay =
-        this.shakeIntensity * (this.shakeTime > 0 ? Math.min(1, this.shakeTime * 6) : 0);
-      const t = this.shakeTime * 48;
+    if (this.shake.remainingSec > 0 && !snapshot.frozen && snapshot.mode === "playing") {
+      const decay = this.shake.advance(dt, 6);
+      const t = this.shake.remainingSec * 48;
       shakePitch = Math.sin(t * 1.3) * decay;
       shakeYaw = Math.cos(t * 1.7) * decay * 0.7;
       shakeRoll = Math.sin(t * 2.1) * decay * 0.8;
-      if (this.shakeTime === 0) {
-        this.shakeIntensity = 0;
-      }
     }
 
     const rightX = Math.cos(snapshot.playerYaw);
@@ -913,8 +900,7 @@ export class ScheduleOneSceneController {
     if (snap.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = snap.worldRevision;
       this.titleOrbitPhase = 0;
-      this.shakeTime = 0;
-      this.shakeIntensity = 0;
+      this.shake.reset();
       this.worldBuilder.resetForWorldRevision();
       this.entities3d.resetTransientEffects();
     }
@@ -1414,8 +1400,7 @@ export class ScheduleOneSceneController {
         },
         resetVisualPhase: () => {
           this.titleOrbitPhase = 0;
-          this.shakeTime = 0;
-          this.shakeIntensity = 0;
+          this.shake.reset();
           this.worldBuilder.resetAnimTime();
           this.entities3d.resetTransientEffects();
           this.flushPendingAndSync(0);

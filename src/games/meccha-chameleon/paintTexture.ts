@@ -5,6 +5,7 @@ import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { Scene } from "@babylonjs/core/scene";
+import { clamp } from "../../shared/gameMath.ts";
 import { BODY_ZONE_ORDER, DEFAULT_CHAMELEON_HEX, MAX_PAINT_OPS } from "./constants.ts";
 import { hexToRgb, normalizeHex } from "./paintMath.ts";
 import type { BodyZoneId, ChameleonPaintState, PatternStampId } from "./types.ts";
@@ -42,10 +43,6 @@ export type RoomTextureStyle =
   | "barn-wood"
   | "backrooms-damask"
   | "backrooms-carpet";
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
 
 function setColor3FromHex(target: Color3, hex: string): void {
   const rgb = hexToRgb(hex);

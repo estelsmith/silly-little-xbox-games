@@ -1,5 +1,10 @@
 import type { Actor } from "excalibur";
 import type { GameDebugHandle } from "../../../shared/debug.ts";
+import { isFiniteNumber } from "../../../shared/gameMath.ts";
+import {
+  createMatchDebugControls,
+  createSimulationDebugControls,
+} from "../../../shared/scene2d.ts";
 import { FrogComponent } from "../components/frogComponent.ts";
 import { LaneObjectComponent, type TurtleDiveState } from "../components/laneObjectComponent.ts";
 import {
@@ -49,10 +54,6 @@ function isFacingDirection(value: unknown): value is FacingDirection {
 
 function isTurtleDiveState(value: unknown): value is TurtleDiveState {
   return value === "surface" || value === "warning" || value === "submerged";
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
 }
 
 export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameDebugHandle {
@@ -106,32 +107,7 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
       };
     },
     controls: [
-      {
-        kind: "toggle",
-        id: "freezeSim",
-        label: "Freeze Simulation (no Pause UI)",
-        get: () => bridge.state.isSimFrozen,
-        set: (value) => {
-          bridge.setSimFrozen(value);
-        },
-      },
-      {
-        kind: "action",
-        id: "stepFrame",
-        label: "Step 1 Frame (16ms)",
-        run: () => {
-          bridge.stepSimulationFrame(16);
-        },
-      },
-      {
-        kind: "toggle",
-        id: "godMode",
-        label: "God Mode (Invincible)",
-        get: () => bridge.state.isGodMode,
-        set: (value) => {
-          bridge.state.isGodMode = value;
-        },
-      },
+      ...createSimulationDebugControls(bridge),
       {
         kind: "number",
         id: "level",
@@ -190,32 +166,7 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
           bridge.spawnDebugBayCroc();
         },
       },
-      {
-        kind: "action",
-        id: "togglePause",
-        label: "Toggle Pause Screen",
-        run: () => {
-          if (!bridge.state.isGameOver) {
-            bridge.setPaused(!bridge.state.isPaused);
-          }
-        },
-      },
-      {
-        kind: "action",
-        id: "triggerGameOver",
-        label: "Trigger Game Over",
-        run: () => {
-          bridge.triggerGameOver();
-        },
-      },
-      {
-        kind: "action",
-        id: "resetMatch",
-        label: "Reset Run",
-        run: () => {
-          bridge.restartMatch();
-        },
-      },
+      ...createMatchDebugControls(bridge, "Reset Run"),
     ],
     actions: {
       setFrogState: (

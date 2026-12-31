@@ -1,3 +1,4 @@
+import { createSeededRandom, smoothstep } from "../../shared/gameMath.ts";
 import type { WorldLayout } from "./types.ts";
 
 /**
@@ -59,21 +60,6 @@ const TREE_ROOM_M = 1;
 const pineCache = new WeakMap<WorldLayout, readonly PinePlacement[]>();
 const rockCache = new WeakMap<WorldLayout, readonly RockPlacement[]>();
 
-export function createRng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
-
 /** Centre line of the church highway. The world mesh, terrain, mud and footsteps all follow it. */
 export function churchHighwayCenterX(z: number): number {
   // Long, overlapping blends: shorter ones bent the centre line with a 3 m radius before the gate.
@@ -130,7 +116,7 @@ function placeDouglasFirs(layout: WorldLayout): PinePlacement[] {
     });
   };
 
-  const rng = createRng(41333);
+  const rng = createSeededRandom(41333);
   for (const prop of layout.props) {
     if (prop.kind !== "dead-pine") continue;
     const tiltAmt = church ? 0.075 : 0.03;
@@ -157,7 +143,7 @@ function placeDouglasFirs(layout: WorldLayout): PinePlacement[] {
   }
 
   if (layout.biomeId === "neon-motel") {
-    const motelRng = createRng(43117);
+    const motelRng = createSeededRandom(43117);
     const addFir = (x: number, z: number, scale: number): void => {
       const tiltX = (motelRng() - 0.5) * 0.05;
       const yaw = motelRng() * Math.PI * 2;
@@ -202,7 +188,7 @@ function placeRoadsideConifers(layout: WorldLayout): PinePlacement[] {
     return [];
   }
   const out: PinePlacement[] = [];
-  const rng = createRng(41809);
+  const rng = createSeededRandom(41809);
   const add = (
     plannedX: number,
     z: number,
@@ -293,7 +279,7 @@ function clearOfPlayPoints(
 function placeCliffs(layout: WorldLayout): RockPlacement[] {
   const { biomeId } = layout;
   const out: RockPlacement[] = [];
-  const rng = createRng(
+  const rng = createSeededRandom(
     biomeId === "church-damned" ? 51203 : biomeId === "neon-motel" ? 51307 : 51109,
   );
   const add = (plannedX: number, z: number, sx: number, sy: number, sz: number): void => {
@@ -402,7 +388,7 @@ function placeEscarpments(layout: WorldLayout): RockPlacement[] {
     return [];
   }
   const out: RockPlacement[] = [];
-  const rng = createRng(41711);
+  const rng = createSeededRandom(41711);
   const add = (
     plannedX: number,
     z: number,

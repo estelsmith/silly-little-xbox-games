@@ -1,3 +1,4 @@
+import { wrapAngle } from "../../shared/gameMath.ts";
 import { BOSSES, CHAMBERS, ENEMIES } from "./catalog.ts";
 import { PLAYER_RADIUS, WALL_MARGIN_BOTTOM, WALL_MARGIN_TOP, WALL_MARGIN_X } from "./constants.ts";
 import {
@@ -62,17 +63,6 @@ const DRAGUN_WAVE_RIGHT_OPTS: EnemyBulletOptions = {
 
 const SCRATCH_POS = { x: 0, y: 0 };
 const SCRATCH_RAY = { x: 0, y: 0 };
-
-function normalizeAngle(rad: number): number {
-  let a = rad;
-  while (a > Math.PI) {
-    a -= Math.PI * 2;
-  }
-  while (a < -Math.PI) {
-    a += Math.PI * 2;
-  }
-  return a;
-}
 
 function countAliveNonBoss(enemies: readonly EnemyState[]): number {
   let count = 0;
@@ -797,7 +787,7 @@ function stepGorgun(boss: EnemyState, dt: number, ctx: AiCombatContext): void {
       boss.petrifyFlashSec = 0;
       const p = ctx.player;
       const angleToGorgun = Math.atan2(boss.y - p.y, boss.x - p.x);
-      const angleDiff = Math.abs(normalizeAngle(p.aimAngle - angleToGorgun));
+      const angleDiff = Math.abs(wrapAngle(p.aimAngle - angleToGorgun));
       const lookingAtGorgun = angleDiff <= Math.PI * 0.45;
       if (lookingAtGorgun && !isPlayerAirborneState(p) && p.leadSkinSec <= 0) {
         p.petrifiedSec = Math.max(p.petrifiedSec, 0.9);

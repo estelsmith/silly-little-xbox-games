@@ -3,6 +3,7 @@ import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { DIFFICULTY } from "./config.ts";
 import { STEP_SEC } from "./contracts.ts";
 import type { GameState, RunState } from "./contracts.ts";
+import { nextRandom } from "../../shared/gameMath.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import {
   clearRun,
@@ -16,7 +17,7 @@ import {
 } from "./storage.ts";
 import { createPose } from "./simulation/poses.ts";
 import { validateParts } from "./simulation/raft.ts";
-import { nextRandom, randomInt } from "./simulation/rng.ts";
+import { randomInt } from "./simulation/rng.ts";
 import { neutralIntent } from "./simulation/testBots.ts";
 import { applyCommand, createGameState, stepGame } from "./simulation/voyage.ts";
 

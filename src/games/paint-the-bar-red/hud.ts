@@ -1,3 +1,9 @@
+import {
+  createKeycapFactory,
+  createSvgElement,
+  fitHudToCanvas,
+  formatClock,
+} from "../../shared/hudDom.ts";
 import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
 import {
   BERSERK_DURATION_SEC,
@@ -26,13 +32,9 @@ import type {
   PauseOptionId,
 } from "./simulation.ts";
 
-const LOGICAL_W = 1280;
-const LOGICAL_H = 720;
-
 const MIN_LOOK_SENSITIVITY = 0.5;
 const MAX_LOOK_SENSITIVITY = 2.0;
 const LOOK_SENSITIVITY_STEP = 0.25;
-const SVG_NS = "http://www.w3.org/2000/svg";
 const CHARGE_RING_RADIUS = 23;
 const CHARGE_RING_CIRCUMFERENCE = Number((2 * Math.PI * CHARGE_RING_RADIUS).toFixed(2));
 
@@ -1954,13 +1956,6 @@ const HUD_STYLES = `
 }
 `;
 
-export function formatBarClock(elapsedSec: number): string {
-  const safe = Math.max(0, Math.floor(elapsedSec));
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-}
-
 export function clampLookSensitivity(value: number): number {
   const clamped = Math.max(MIN_LOOK_SENSITIVITY, Math.min(MAX_LOOK_SENSITIVITY, value));
   return Math.round(clamped * 100) / 100;
@@ -2118,12 +2113,7 @@ export function createBarHudInputFromSim(
   return new BarHudInputBridge().build(sim, options);
 }
 
-function createKeycap(doc: Document, label: string, inline = false): HTMLSpanElement {
-  const el = doc.createElement("span");
-  el.className = inline ? "bar-keycap inline" : "bar-keycap";
-  el.textContent = label;
-  return el;
-}
+const createKeycap = createKeycapFactory("bar-keycap");
 
 function populateGuideCards(
   doc: Document,
@@ -2225,7 +2215,7 @@ export class BarHud {
 
   private readonly crosshairEl: HTMLDivElement | null = null;
   private readonly chargeRingEl: HTMLDivElement | null = null;
-  private readonly chargeRingProgressEl: SVGCircleElement | null = null;
+  private readonly chargeRingProgressEl: SVGElement | HTMLElement | null = null;
   private readonly parryArcEl: HTMLDivElement | null = null;
   private readonly hitConfirmEl: HTMLDivElement | null = null;
   private readonly damageArcEl: HTMLDivElement | null = null;
@@ -2572,12 +2562,12 @@ export class BarHud {
     chargeRingEl.className = "bar-charge-ring";
     chargeRingEl.dataset["hudField"] = "charge-ring";
     if (typeof doc.createElementNS === "function") {
-      const svg = doc.createElementNS(SVG_NS, "svg");
+      const svg = createSvgElement(doc, "svg");
       svg.setAttribute("viewBox", "0 0 54 54");
       svg.setAttribute("width", "54");
       svg.setAttribute("height", "54");
 
-      const trackCircle = doc.createElementNS(SVG_NS, "circle");
+      const trackCircle = createSvgElement(doc, "circle");
       trackCircle.setAttribute("cx", "27");
       trackCircle.setAttribute("cy", "27");
       trackCircle.setAttribute("r", String(CHARGE_RING_RADIUS));
@@ -2585,7 +2575,7 @@ export class BarHud {
       trackCircle.setAttribute("stroke", "rgba(250, 204, 21, 0.14)");
       trackCircle.setAttribute("stroke-width", "5");
 
-      const progressCircle = doc.createElementNS(SVG_NS, "circle");
+      const progressCircle = createSvgElement(doc, "circle");
       progressCircle.setAttribute("cx", "27");
       progressCircle.setAttribute("cy", "27");
       progressCircle.setAttribute("r", String(CHARGE_RING_RADIUS));
@@ -3281,10 +3271,7 @@ export class BarHud {
     if (!this.root) {
       return;
     }
-    const scaleX = fittedWidth / LOGICAL_W;
-    const scaleY = fittedHeight / LOGICAL_H;
-    const scale = Math.max(0.25, Math.min(scaleX, scaleY));
-    this.root.style.transform = `translate(-50%, -50%) scale(${String(scale)})`;
+    fitHudToCanvas(this.root, fittedWidth, fittedHeight);
   }
 
   update(input: BarHudInput): void {
@@ -3386,7 +3373,7 @@ export class BarHud {
       const hasRecord = rec.bestScore > 0 || rec.wins > 0;
       this.menuRecordEl.classList.toggle("visible", hasRecord);
       if (hasRecord) {
-        const bestTime = rec.bestTimeSec > 0 ? formatBarClock(rec.bestTimeSec) : "--:--";
+        const bestTime = rec.bestTimeSec > 0 ? formatClock(rec.bestTimeSec) : "--:--";
         this.menuRecordEl.textContent = `BEST ${rec.bestScore.toLocaleString()} PTS • FASTEST ${bestTime} • ${String(rec.wins)} WINS`;
       }
     }
@@ -3410,7 +3397,7 @@ export class BarHud {
       const hasRec = r.bestScore > 0 || r.wins > 0;
       badge.classList.toggle("has-record", hasRec);
       if (hasRec) {
-        const timePart = r.bestTimeSec > 0 ? ` • ${formatBarClock(r.bestTimeSec)}` : "";
+        const timePart = r.bestTimeSec > 0 ? ` • ${formatClock(r.bestTimeSec)}` : "";
         badge.textContent = `BEST ${r.bestScore.toLocaleString()}${timePart}`;
       } else {
         badge.textContent = "UNPLAYED";
@@ -3622,7 +3609,7 @@ export class BarHud {
     this.lastEndWeaponKoCount = snapshot.weaponKoCount;
     this.lastEndBloodSplatterCount = snapshot.bloodSplatterCount;
     this.lastEndBestTimeSec = bestTimeSec;
-    const bestTimeStr = bestTimeSec > 0 ? formatBarClock(bestTimeSec) : "--:--";
+    const bestTimeStr = bestTimeSec > 0 ? formatClock(bestTimeSec) : "--:--";
 
     if (this.endEyebrowEl) {
       this.endEyebrowEl.textContent = isVictory
@@ -3654,7 +3641,7 @@ export class BarHud {
       this.endStatKosEl.textContent = `${String(snapshot.koCount)} / ${String(snapshot.totalPatrons)}`;
     }
     if (this.endStatTimeEl) {
-      this.endStatTimeEl.textContent = formatBarClock(snapshot.elapsedSec);
+      this.endStatTimeEl.textContent = formatClock(snapshot.elapsedSec);
     }
     if (this.endStatComboEl) {
       this.endStatComboEl.textContent = `${String(snapshot.maxCombo)}×`;
@@ -3683,7 +3670,7 @@ export class BarHud {
     const clockSeconds = Math.max(0, Math.floor(snapshot.elapsedSec));
     if (this.clockEl && clockSeconds !== this.lastClockSeconds) {
       this.lastClockSeconds = clockSeconds;
-      this.clockEl.textContent = formatBarClock(clockSeconds);
+      this.clockEl.textContent = formatClock(clockSeconds);
     }
 
     // 2. Boss Health Bar Banner & Status Badge (including Phase 2 highlight)

@@ -1,3 +1,4 @@
+import { segmentTouchesRect } from "../../shared/rayMath.ts";
 import { WORLD_PLAYABLE_LIMIT } from "./constants.ts";
 import type { ColliderBox, SpotDef, Waypoint2D, ZoneBounds } from "./types.ts";
 
@@ -507,61 +508,6 @@ export function resolvePlayerCollision(
   return { x: rx, z: rz };
 }
 
-function segmentIntersectsBox(
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-  box: ColliderBox,
-): boolean {
-  const dx = bx - ax;
-  const dz = bz - az;
-  let tMin = 0;
-  let tMax = 1;
-
-  if (Math.abs(dx) < 1e-8) {
-    if (ax < box.minX || ax > box.maxX) {
-      return false;
-    }
-  } else {
-    const invD = 1 / dx;
-    let t1 = (box.minX - ax) * invD;
-    let t2 = (box.maxX - ax) * invD;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if (tMin > tMax) {
-      return false;
-    }
-  }
-
-  if (Math.abs(dz) < 1e-8) {
-    if (az < box.minZ || az > box.maxZ) {
-      return false;
-    }
-  } else {
-    const invD = 1 / dz;
-    let t1 = (box.minZ - az) * invD;
-    let t2 = (box.maxZ - az) * invD;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if (tMin > tMax) {
-      return false;
-    }
-  }
-
-  return tMax >= 0 && tMin <= 1;
-}
-
 export function hasLineOfSight(
   ax: number,
   az: number,
@@ -574,7 +520,7 @@ export function hasLineOfSight(
     if (!box.blocksSight) {
       continue;
     }
-    if (segmentIntersectsBox(ax, az, bx, bz, box)) {
+    if (segmentTouchesRect(ax, az, bx, bz, box.minX, box.maxX, box.minZ, box.maxZ)) {
       return false;
     }
   }

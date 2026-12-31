@@ -1,4 +1,5 @@
 /** A sailing leg: the clock, drifting junk and the boat-hook. */
+import { nextRandom } from "../../../shared/gameMath.ts";
 import {
   APTITUDE,
   APTITUDE_BONUS,
@@ -25,7 +26,7 @@ import type {
 } from "../contracts.ts";
 import { isAtWork } from "./crew.ts";
 import { WATERLINE_Y, walkerWorld } from "./frames.ts";
-import { nextRandom, pickOne } from "./rng.ts";
+import { pickOne } from "./rng.ts";
 
 const SPAWN_X = VIEW_W + 60;
 const GONE_X = -60;

@@ -13,6 +13,8 @@ import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import type { Scene } from "@babylonjs/core/scene";
+import { hasWebGlContext } from "../../shared/babylonSceneUtils.ts";
+import { clamp } from "../../shared/gameMath.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { ModelCatalogLoadOptions } from "../../shared/modelCatalog.ts";
 import { HellbreakerArenaBuilder, type ArenaLightsRig } from "./arenaBuilder.ts";
@@ -161,22 +163,10 @@ export interface HellbreakerRendererTelemetry {
   readonly decodedTextureMB: number;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
 function nowMs(): number {
   return typeof performance !== "undefined" && typeof performance.now === "function"
     ? performance.now()
     : Date.now();
-}
-
-function canUseWebGlShadows(scene: Scene): boolean {
-  const engine = scene.getEngine();
-  if (!engine.getRenderingCanvas()) {
-    return false;
-  }
-  return Boolean(Reflect.get(engine, "_gl"));
 }
 
 /**
@@ -302,7 +292,7 @@ export class HellbreakerWorldRenderer {
     scene.imageProcessingConfiguration.exposure = 1.18;
     scene.imageProcessingConfiguration.contrast = 1.15;
 
-    if (canUseWebGlShadows(scene)) {
+    if (hasWebGlContext(scene)) {
       const pipeline = new DefaultRenderingPipeline("hb-post-pipeline", true, scene, [camera]);
       pipeline.samples = 1;
       pipeline.fxaaEnabled = false;
@@ -342,7 +332,7 @@ export class HellbreakerWorldRenderer {
     this.stormKey.position.set(-14, 24, 18);
 
     // Lean 1024px PCF ShadowGenerator on existing stormKey (0 extra lights; safely skipped in NullEngine)
-    if (canUseWebGlShadows(scene)) {
+    if (hasWebGlContext(scene)) {
       const sg = new ShadowGenerator(SHADOW_MAP_SIZE, this.stormKey);
       sg.usePercentageCloserFiltering = true;
       sg.filteringQuality = ShadowGenerator.QUALITY_LOW;

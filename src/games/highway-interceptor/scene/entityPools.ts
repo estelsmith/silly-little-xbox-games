@@ -1,8 +1,9 @@
 import { Actor, CollisionType, Label, vec, type Entity, type Scene } from "excalibur";
 import {
-  PoolableComponent,
   findOldestLivePoolActor,
   optimizeStaticActor,
+  parkPooledEntity,
+  PoolableComponent,
 } from "../../../shared/poolable.ts";
 import { HazardComponent } from "../components/hazardComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
@@ -93,19 +94,19 @@ export class HighwayEntityPools {
     this.particles.attachToScene(this.scene);
 
     for (let i = 0; i < 8; i += 1) {
-      this.releaseParked(this.allocateEnemy());
-      this.releaseParked(this.allocateCivilian());
+      parkPooledEntity(this.allocateEnemy());
+      parkPooledEntity(this.allocateCivilian());
     }
-    this.releaseParked(this.allocateWeaponsVan());
+    parkPooledEntity(this.allocateWeaponsVan());
     for (let i = 0; i < 32; i += 1) {
-      this.releaseParked(this.allocateProjectile());
+      parkPooledEntity(this.allocateProjectile());
     }
     for (let i = 0; i < 12; i += 1) {
-      this.releaseParked(this.allocateHazard());
-      this.releaseParked(this.allocateFloatingText());
+      parkPooledEntity(this.allocateHazard());
+      parkPooledEntity(this.allocateFloatingText());
     }
     for (let i = 0; i < 24; i += 1) {
-      this.releaseParked(this.allocateVfx());
+      parkPooledEntity(this.allocateVfx());
     }
   }
 
@@ -263,20 +264,20 @@ export class HighwayEntityPools {
 
   releaseActiveWeaponsVans(): void {
     for (const van of this.vanAll) {
-      this.releaseParked(van);
+      parkPooledEntity(van);
     }
   }
 
   releaseTrafficAndHazards(): void {
     for (const entity of this.trafficEntities) {
-      this.releaseParked(entity);
+      parkPooledEntity(entity);
     }
     this.particles.clear();
   }
 
   releaseAll(): void {
     for (const entity of this.allEntities) {
-      this.releaseParked(entity);
+      parkPooledEntity(entity);
     }
     this.particles.clear();
   }
@@ -327,16 +328,6 @@ export class HighwayEntityPools {
     actor.pos.setTo(PARK_X, PARK_Y);
     if (!actor.hasTag("ex.is_sleeping")) {
       actor.addTag("ex.is_sleeping");
-    }
-  }
-
-  private releaseParked(entity: Entity): void {
-    if (entity.isKilled || !entity.has(PoolableComponent)) {
-      return;
-    }
-    const poolable = entity.get(PoolableComponent);
-    if (!poolable.inPool) {
-      poolable.releaseToPool();
     }
   }
 

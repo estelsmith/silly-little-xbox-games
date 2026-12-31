@@ -1,3 +1,5 @@
+import { clampFinite } from "./gameMath.ts";
+
 /**
  * Minimal subset of Web Storage (`localStorage` / in-memory test doubles) used for
  * safe client-side game persistence.
@@ -71,6 +73,13 @@ export function sanitizeMinInt(value: unknown, min = 0): number {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.max(min, Math.floor(value))
     : min;
+}
+
+/**
+ * Limits a stored number to `min..max`, or returns `fallback` when it is not a finite number.
+ */
+export function sanitizeFloat(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === "number" ? clampFinite(value, min, max, fallback) : fallback;
 }
 
 export interface HighScoreStore<T extends { [K in keyof T]: number }> {

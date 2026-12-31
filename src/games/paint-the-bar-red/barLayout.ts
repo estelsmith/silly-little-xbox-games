@@ -1,3 +1,4 @@
+import { rayBoxDistance, type MutableNormal } from "../../shared/rayMath.ts";
 import {
   BAR_BACKROOM_CEILING_Y,
   BAR_BACKROOM_DOOR_HALF_WIDTH,
@@ -1196,21 +1197,10 @@ export function resolveMovement(
   return { x: px, z: pz, hitWall, hitNormalX, hitNormalZ };
 }
 
-interface MutableAabbRayResult {
-  t: number;
-  normalX: number;
-  normalY: number;
-  normalZ: number;
-}
+const rayNormalScratch: MutableNormal = { x: 0, y: 0, z: 0 };
 
-const rayAabbScratch: MutableAabbRayResult = {
-  t: 0,
-  normalX: 0,
-  normalY: 0,
-  normalZ: 0,
-};
-
-function intersectRayAabb(
+/** Distance to a collider in front of the ray, or null. Starting inside one does not count. */
+function rayColliderDistance(
   ox: number,
   oy: number,
   oz: number,
@@ -1219,94 +1209,25 @@ function intersectRayAabb(
   dz: number,
   maxDist: number,
   box: BoxCollider,
-  out: MutableAabbRayResult,
-): boolean {
-  let tMin = 0;
-  let tMax = maxDist;
-  let hitNx = 0;
-  let hitNy = 0;
-  let hitNz = 0;
-
-  // X slab
-  if (Math.abs(dx) < 1e-8) {
-    if (ox < box.minX || ox > box.maxX) return false;
-  } else {
-    const invD = 1 / dx;
-    let t1 = (box.minX - ox) * invD;
-    let t2 = (box.maxX - ox) * invD;
-    let nx = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      nx = 1;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-      hitNx = nx;
-      hitNy = 0;
-      hitNz = 0;
-    }
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return false;
-  }
-
-  // Y slab
-  if (Math.abs(dy) < 1e-8) {
-    if (oy < box.minY || oy > box.maxY) return false;
-  } else {
-    const invD = 1 / dy;
-    let t1 = (box.minY - oy) * invD;
-    let t2 = (box.maxY - oy) * invD;
-    let ny = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      ny = 1;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-      hitNx = 0;
-      hitNy = ny;
-      hitNz = 0;
-    }
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return false;
-  }
-
-  // Z slab
-  if (Math.abs(dz) < 1e-8) {
-    if (oz < box.minZ || oz > box.maxZ) return false;
-  } else {
-    const invD = 1 / dz;
-    let t1 = (box.minZ - oz) * invD;
-    let t2 = (box.maxZ - oz) * invD;
-    let nz = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      nz = 1;
-    }
-    if (t1 > tMin) {
-      tMin = t1;
-      hitNx = 0;
-      hitNy = 0;
-      hitNz = nz;
-    }
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return false;
-  }
-
-  if (tMin <= 0 || tMin > maxDist) {
-    return false;
-  }
-  out.t = tMin;
-  out.normalX = hitNx;
-  out.normalY = hitNy;
-  out.normalZ = hitNz;
-  return true;
+): number | null {
+  const distance = rayBoxDistance(
+    ox,
+    oy,
+    oz,
+    dx,
+    dy,
+    dz,
+    box.minX,
+    box.maxX,
+    box.minY,
+    box.maxY,
+    box.minZ,
+    box.maxZ,
+    maxDist,
+    undefined,
+    rayNormalScratch,
+  );
+  return distance !== null && distance > 0 ? distance : null;
 }
 
 const NO_RAY_HIT: WallRayHit = {
@@ -1354,15 +1275,14 @@ export function raycastWallHit(
   for (const col of colliders) {
     if (!col.blocksMovement) continue;
     if (ignoreOpenRailings && col.kind === "railing" && !col.blocksSight) continue;
-    if (intersectRayAabb(ox, oy, oz, ndx, ndy, ndz, maxDist, col, rayAabbScratch)) {
-      if (rayAabbScratch.t < bestT) {
-        bestT = rayAabbScratch.t;
-        hasHit = true;
-        bestNormalX = rayAabbScratch.normalX;
-        bestNormalY = rayAabbScratch.normalY;
-        bestNormalZ = rayAabbScratch.normalZ;
-        bestId = col.id;
-      }
+    const t = rayColliderDistance(ox, oy, oz, ndx, ndy, ndz, maxDist, col);
+    if (t !== null && t < bestT) {
+      bestT = t;
+      hasHit = true;
+      bestNormalX = rayNormalScratch.x;
+      bestNormalY = rayNormalScratch.y;
+      bestNormalZ = rayNormalScratch.z;
+      bestId = col.id;
     }
   }
 
@@ -1410,7 +1330,7 @@ export function hasLineOfSight(
 
   for (const col of colliders) {
     if (!col.blocksSight && !(includeAllWalls && col.kind === "wall")) continue;
-    if (intersectRayAabb(x1, y1, z1, ndx, ndy, ndz, dist - 0.05, col, rayAabbScratch)) {
+    if (rayColliderDistance(x1, y1, z1, ndx, ndy, ndz, dist - 0.05, col) !== null) {
       return false;
     }
   }

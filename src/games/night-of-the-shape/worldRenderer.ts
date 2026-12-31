@@ -20,10 +20,12 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Node as BabylonNode } from "@babylonjs/core/node";
 import { Scene } from "@babylonjs/core/scene";
 import {
-  runWideFovShaderWarmup,
   type ConcurrentQueueHandle,
+  createWarmupPose,
+  runWideFovShaderWarmup,
   type WideFovWarmupPose,
 } from "../../shared/babylonLoading.ts";
+import { createLcgRandom, lerp, smoothstep01 } from "../../shared/gameMath.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import type { ModelCatalogLoadOptions } from "../../shared/modelCatalog.ts";
 import {
@@ -136,19 +138,10 @@ export interface FpSlashPose {
   readonly tipZ: number;
 }
 
-function smoothstep01(t: number): number {
-  const c = Math.max(0, Math.min(1, t));
-  return c * c * (3 - 2 * c);
-}
-
 function easeOutCubic(t: number): number {
   const c = Math.max(0, Math.min(1, t));
   const inv = 1 - c;
   return 1 - inv * inv * inv;
-}
-
-function lerpNum(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
 }
 
 function createTaperedSlashMesh(name: string, scene: Scene): Mesh {
@@ -244,31 +237,31 @@ export function computeFpSlashPose(progress: number, out?: MutableFpSlashPose): 
     // Neutral
   } else if (p < 0.18) {
     const u = smoothstep01(p / 0.18);
-    x = lerpNum(restX, windX, u);
-    y = lerpNum(restY, windY, u);
-    z = lerpNum(restZ, windZ, u);
-    rotX = lerpNum(0, -0.22, u);
-    rotY = lerpNum(0, 0.25, u);
+    x = lerp(restX, windX, u);
+    y = lerp(restY, windY, u);
+    z = lerp(restZ, windZ, u);
+    rotX = lerp(0, -0.22, u);
+    rotY = lerp(0, 0.25, u);
     // Cock blade slightly back-right (+Z is clockwise in left-handed space)
-    rotZ = lerpNum(0, 0.36, u);
+    rotZ = lerp(0, 0.36, u);
   } else if (p < 0.58) {
     const s = easeOutCubic((p - 0.18) / 0.4);
     const arcFwd = Math.sin(s * Math.PI) * 0.18;
-    x = lerpNum(windX, endX, s);
-    y = lerpNum(windY, endY, s);
-    z = lerpNum(windZ, endZ, s) + arcFwd;
+    x = lerp(windX, endX, s);
+    y = lerp(windY, endY, s);
+    z = lerp(windZ, endZ, s) + arcFwd;
     // Slice blade cleanly across upper-right -> lower-left (negative Z tilts blade tip left!)
-    rotX = lerpNum(-0.22, 0.48, s);
-    rotY = lerpNum(0.25, -0.58, s);
-    rotZ = lerpNum(0.36, -1.05, s);
+    rotX = lerp(-0.22, 0.48, s);
+    rotY = lerp(0.25, -0.58, s);
+    rotZ = lerp(0.36, -1.05, s);
   } else {
     const r = smoothstep01((p - 0.58) / 0.42);
-    x = lerpNum(endX, restX, r);
-    y = lerpNum(endY, restY, r);
-    z = lerpNum(endZ, restZ, r);
-    rotX = lerpNum(0.48, 0, r);
-    rotY = lerpNum(-0.58, 0, r);
-    rotZ = lerpNum(-1.05, 0, r);
+    x = lerp(endX, restX, r);
+    y = lerp(endY, restY, r);
+    z = lerp(endZ, restZ, r);
+    rotX = lerp(0.48, 0, r);
+    rotY = lerp(-0.58, 0, r);
+    rotZ = lerp(-1.05, 0, r);
   }
 
   let tipX: number;
@@ -309,26 +302,6 @@ export function computeFpSlashPose(progress: number, out?: MutableFpSlashPose): 
 const MAX_STREET_LIGHTS = 4;
 const PARTICLE_POOL_SIZE = 42;
 const WARMUP_CAMERA_FOV = 1.55;
-
-function createWarmupPose(
-  x: number,
-  y: number,
-  z: number,
-  targetX: number,
-  targetY: number,
-  targetZ: number,
-): WideFovWarmupPose {
-  const dx = targetX - x;
-  const dy = targetY - y;
-  const dz = targetZ - z;
-  return {
-    x,
-    y,
-    z,
-    yaw: Math.atan2(dx, dz),
-    pitch: Math.atan2(-dy, Math.hypot(dx, dz)),
-  };
-}
 
 const HOLLOWBROOK_WARMUP_POSES: readonly WideFovWarmupPose[] = [
   // Pass 1: SW elevated corner looking NE across Hollowbrook
@@ -1065,11 +1038,7 @@ export class TownWorldRenderer {
       [0.66, 0.44, 0.12],
       [0.38, 0.21, 0.1],
     ];
-    let seed = 19781031;
-    const nextRand = (): number => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
+    const nextRand = createLcgRandom(19781031);
     const leafPositions: {
       x: number;
       z: number;
@@ -1859,8 +1828,8 @@ export class TownWorldRenderer {
                 : -0.05 * stepP;
         }
         if (rig.armRight) {
-          rig.armRight.rotation.x = lerpNum(-0.24, -0.44, stepP);
-          rig.armRight.rotation.z = slot.id === "the-shape" ? -0.24 : lerpNum(-0.18, -0.34, stepP);
+          rig.armRight.rotation.x = lerp(-0.24, -0.44, stepP);
+          rig.armRight.rotation.z = slot.id === "the-shape" ? -0.24 : lerp(-0.18, -0.34, stepP);
         }
       }
 
@@ -1961,19 +1930,19 @@ export class TownWorldRenderer {
       if (slashProgress > 0) {
         if (slashProgress < 0.18) {
           const u = smoothstep01(slashProgress / 0.18);
-          activeRig.armRight.rotation.x = lerpNum(-0.26, -1.75, u);
-          activeRig.armRight.rotation.z = lerpNum(-0.2, -0.42, u);
-          activeRig.armRight.rotation.y = lerpNum(0, -0.25, u);
+          activeRig.armRight.rotation.x = lerp(-0.26, -1.75, u);
+          activeRig.armRight.rotation.z = lerp(-0.2, -0.42, u);
+          activeRig.armRight.rotation.y = lerp(0, -0.25, u);
         } else if (slashProgress < 0.58) {
           const s = easeOutCubic((slashProgress - 0.18) / 0.4);
-          activeRig.armRight.rotation.x = lerpNum(-1.75, 0.72, s);
-          activeRig.armRight.rotation.z = lerpNum(-0.42, 0.36, s);
-          activeRig.armRight.rotation.y = lerpNum(-0.25, 0.45, s);
+          activeRig.armRight.rotation.x = lerp(-1.75, 0.72, s);
+          activeRig.armRight.rotation.z = lerp(-0.42, 0.36, s);
+          activeRig.armRight.rotation.y = lerp(-0.25, 0.45, s);
         } else {
           const r = smoothstep01((slashProgress - 0.58) / 0.42);
-          activeRig.armRight.rotation.x = lerpNum(0.72, -0.26, r);
-          activeRig.armRight.rotation.z = lerpNum(0.36, -0.2, r);
-          activeRig.armRight.rotation.y = lerpNum(0.45, 0, r);
+          activeRig.armRight.rotation.x = lerp(0.72, -0.26, r);
+          activeRig.armRight.rotation.z = lerp(0.36, -0.2, r);
+          activeRig.armRight.rotation.y = lerp(0.45, 0, r);
         }
       } else {
         activeRig.armRight.rotation.x =

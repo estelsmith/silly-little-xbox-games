@@ -17,6 +17,8 @@ import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import { Scene } from "@babylonjs/core/scene";
+import { canPaintTextures } from "../../shared/babylonSceneUtils.ts";
+import { nextLcgState, randomFromLcg } from "../../shared/gameMath.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import {
   BAR_BACKROOM_CEILING_Y,
@@ -248,23 +250,9 @@ function enhanceDiscoBallMaterials(meshes: readonly AbstractMesh[]): void {
   }
 }
 
-function canCreateCanvasTexture(scene: Scene): boolean {
-  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
-    return false;
-  }
-  try {
-    const probe = document.createElement("canvas");
-    probe.width = 4;
-    probe.height = 4;
-    return probe.getContext("2d") !== null;
-  } catch {
-    return false;
-  }
-}
-
 function nextSeeded(state: { seed: number }): number {
-  state.seed = (Math.imul(state.seed, 1664525) + 1013904223) >>> 0;
-  return state.seed / 4294967296;
+  state.seed = nextLcgState(state.seed);
+  return randomFromLcg(state.seed);
 }
 
 function hexToRgb(hex: string): readonly [number, number, number] {
@@ -403,7 +391,7 @@ class LevelBuilderContext implements LevelEnvironmentInstance {
     this.levelId = levelId;
     this.scene = scene;
     this.catalog = catalog;
-    this.canTexture = canCreateCanvasTexture(scene);
+    this.canTexture = canPaintTextures(scene);
   }
 
   setAtmosphericFog(density: number, hex: string): void {

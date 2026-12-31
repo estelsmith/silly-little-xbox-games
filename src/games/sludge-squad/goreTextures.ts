@@ -3,6 +3,13 @@ import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTextur
 import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import type { Scene } from "@babylonjs/core/scene";
+import {
+  clamp01,
+  clampByte,
+  createSeededRandom,
+  lerp,
+  smoothstep01,
+} from "../../shared/gameMath.ts";
 import { canCreateProceduralTexture } from "./worldTextures.ts";
 
 export interface GoreTexturePack {
@@ -37,45 +44,6 @@ interface AcidBubble {
   readonly r: number;
 }
 
-function createRng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function clamp01(value: number): number {
-  if (value <= 0) {
-    return 0;
-  }
-  if (value >= 1) {
-    return 1;
-  }
-  return value;
-}
-
-function clampByte(value: number): number {
-  if (value <= 0) {
-    return 0;
-  }
-  if (value >= 255) {
-    return 255;
-  }
-  return (value + 0.5) | 0;
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function smoothstep01(t: number): number {
-  const c = clamp01(t);
-  return c * c * (3 - 2 * c);
-}
-
 function wrapAngleDelta(a: number, b: number): number {
   let d = a - b;
   while (d > Math.PI) {
@@ -92,7 +60,7 @@ function makeLattice(size: number, seed: number): PeriodicLattice {
   while (pow2 < size) {
     pow2 <<= 1;
   }
-  const rng = createRng(seed);
+  const rng = createSeededRandom(seed);
   const values = new Float32Array(pow2 * pow2);
   for (let i = 0; i < values.length; i += 1) {
     values[i] = rng();
@@ -176,7 +144,7 @@ function generateAcidPuddleTexture(scene: Scene): DynamicTexture {
   const invHalf = 1 / (size * 0.5);
   const invSize = 1 / size;
 
-  const rng = createRng(9701);
+  const rng = createSeededRandom(9701);
   const fbmShape = createFbmSampler(4, 3, 9719);
   const fbmVeins = createFbmSampler(6, 3, 9733);
 
@@ -527,7 +495,7 @@ function generateBlastScorchTexture(scene: Scene): DynamicTexture {
   const fbmChar = createFbmSampler(5, 4, 10103);
   const fbmGrit = createFbmSampler(12, 2, 10133);
   const fbmCracks = createFbmSampler(6, 3, 10169);
-  const rng = createRng(10151);
+  const rng = createSeededRandom(10151);
 
   const rays: PoolStreak[] = [];
   for (let i = 0; i < 16; i += 1) {
@@ -702,7 +670,7 @@ export function synthesizeGoreSplashAtlas(): Uint8Array {
   const invHalf = 2 / cell;
 
   for (let frame = 0; frame < GORE_ATLAS_COLS * GORE_ATLAS_ROWS; frame += 1) {
-    const rng = createRng(7121 + frame * 409);
+    const rng = createSeededRandom(7121 + frame * 409);
     const fbm = createFbmSampler(4, 3, 7307 + frame * 131);
     const fine = createFbmSampler(10, 2, 7507 + frame * 173);
     const rim = createFbmSampler(8, 2, 7703 + frame * 211);

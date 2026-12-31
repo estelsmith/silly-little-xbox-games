@@ -13,10 +13,11 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
+import { lookDirection } from "../../shared/gameMath.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import { CHUNK_COUNT, VOXEL_SIZE, WORLD_SIZE_X, WORLD_SIZE_Z } from "./constants.ts";
 import type { TeardownModelCatalog } from "./modelCatalog.ts";
-import { getLookDirection, type TeardownSimulation } from "./simulation.ts";
+import { type TeardownSimulation } from "./simulation.ts";
 import type { MissionId, SimEvent, StaticDecorItem, Vec3 } from "./types.ts";
 import {
   buildChunkGeometry,
@@ -945,7 +946,7 @@ export class TeardownWorldRenderer {
     // 4. Shared accent light: blowtorch spark glow OR alarm strobe (disabled when idle)
     if (sim.blowtorchActive) {
       const eye = sim.getPlayerEyePos();
-      const dir = getLookDirection(sim.player.yaw, sim.player.pitch);
+      const dir = lookDirection(sim.player.yaw, sim.player.pitch);
       this.accentLight.position.set(eye.x + dir.x * 1.6, eye.y + dir.y * 1.6, eye.z + dir.z * 1.6);
       this.accentLight.diffuse.set(0.45, 0.85, 1.0);
       this.accentLight.intensity = 2.6 + Math.sin(visualPhase * 28) * 0.45;

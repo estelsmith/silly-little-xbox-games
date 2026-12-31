@@ -8,9 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type FakeDomHarness, installFakeDom } from "../../../tests/helpers/fakeDom.ts";
 import { createControllableInput } from "../../../tests/helpers/fakeInput.ts";
 import { DebugRegistry } from "../../shared/debug.ts";
+import { formatClock } from "../../shared/hudDom.ts";
 import { createEmptyActionMap } from "../../shared/input.ts";
 import { GAME_ID } from "./config.ts";
-import { formatNightClock } from "./hud.ts";
 import { mountNightOfTheShape } from "./index.ts";
 import { StalkerSimulation } from "./simulation.ts";
 import { computeFpSlashPose, TownWorldRenderer } from "./worldRenderer.ts";
@@ -196,9 +196,9 @@ describe("mountNightOfTheShape", () => {
   });
 
   it("formats night clock cleanly", () => {
-    expect(formatNightClock(0)).toBe("00:00");
-    expect(formatNightClock(65.9)).toBe("01:05");
-    expect(formatNightClock(-4)).toBe("00:00");
+    expect(formatClock(0)).toBe("00:00");
+    expect(formatClock(65.9)).toBe("01:05");
+    expect(formatClock(-4)).toBe("00:00");
   });
 
   it("sweeps first-person knife smoothly from upper-right wind-up to lower-left cleave and back to rest", () => {

@@ -1,3 +1,4 @@
+import { createKeycapFactory, fitHudToCanvas, formatClock } from "../../shared/hudDom.ts";
 import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
 import {
   GAME_TITLE,
@@ -16,9 +17,6 @@ import type {
   StalkerSimulation,
   VictoryOptionId,
 } from "./simulation.ts";
-
-const LOGICAL_W = 1280;
-const LOGICAL_H = 720;
 
 const VIGNETTE_BG_KILL_CAM =
   "radial-gradient(ellipse at center, rgba(150, 14, 20, 0) 52%, rgba(150, 14, 20, 0.52) 100%)";
@@ -888,13 +886,6 @@ const HUD_STYLES = `
 }
 `;
 
-export function formatNightClock(elapsedSec: number): string {
-  const safe = Math.max(0, Math.floor(elapsedSec));
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-}
-
 function directionArrowIndex(angleDiff: number): number {
   const deg = (angleDiff * 180) / Math.PI;
   if (deg >= -22.5 && deg < 22.5) return 0;
@@ -907,12 +898,7 @@ function directionArrowIndex(angleDiff: number): number {
   return 4;
 }
 
-function createKeycap(doc: Document, label: string, inline = false): HTMLSpanElement {
-  const el = doc.createElement("span");
-  el.className = inline ? "shape-keycap inline" : "shape-keycap";
-  el.textContent = label;
-  return el;
-}
+const createKeycap = createKeycapFactory("shape-keycap");
 
 export class StalkerHud {
   private readonly sim: StalkerSimulation;
@@ -1513,10 +1499,7 @@ export class StalkerHud {
     if (!this.root) {
       return;
     }
-    const scaleX = fittedWidth / LOGICAL_W;
-    const scaleY = fittedHeight / LOGICAL_H;
-    const scale = Math.max(0.25, Math.min(scaleX, scaleY));
-    this.root.style.transform = `translate(-50%, -50%) scale(${String(scale)})`;
+    fitHudToCanvas(this.root, fittedWidth, fittedHeight);
   }
 
   private renderPauseGuide(useXboxControls: boolean): void {
@@ -1749,7 +1732,7 @@ export class StalkerHud {
           this.victoryNewRecordEl.style.display = sim.lastRunWasNewRecord ? "inline-block" : "none";
         }
         if (this.victoryTimeEl) {
-          this.victoryTimeEl.textContent = formatNightClock(vicClockSec);
+          this.victoryTimeEl.textContent = formatClock(vicClockSec);
         }
         if (this.victoryStealthEl) {
           this.victoryStealthEl.textContent = `${String(sim.stealthKills)} / ${String(sim.townspeople.length)}`;
@@ -1799,7 +1782,7 @@ export class StalkerHud {
     const wholeClockSec = Math.max(0, Math.floor(sim.elapsedNightSec));
     if (this.clockEl && wholeClockSec !== this.lastClockWholeSec) {
       this.lastClockWholeSec = wholeClockSec;
-      this.clockEl.textContent = formatNightClock(wholeClockSec);
+      this.clockEl.textContent = formatClock(wholeClockSec);
     }
 
     if (this.stanceKickerEl && sim.selectedCharacterId !== this.lastStanceCharacterId) {

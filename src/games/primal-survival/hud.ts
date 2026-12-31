@@ -1,3 +1,5 @@
+import { clamp01Finite } from "../../shared/gameMath.ts";
+import { createSvgElement, fitHudToCanvas } from "../../shared/hudDom.ts";
 import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
 import {
   ALL_PLAYER_STATS,
@@ -42,9 +44,7 @@ import {
   type VitalKey,
   appendControlHint,
   buildIconSvg,
-  clamp01,
   createKeycap,
-  createSvgElement,
   renderControlHints,
 } from "./hudStyles.ts";
 import { isModularStructureKind } from "./survivalSystems.ts";
@@ -2668,10 +2668,7 @@ export class PrimalHud {
     if (this.disposed || !this.root) {
       return;
     }
-    const scaleX = fittedWidth / LOGICAL_W;
-    const scaleY = fittedHeight / LOGICAL_H;
-    const scale = Math.max(0.25, Math.min(scaleX, scaleY));
-    this.root.style.transform = `translate(-50%, -50%) scale(${String(scale)})`;
+    fitHudToCanvas(this.root, fittedWidth, fittedHeight);
   }
 
   /**
@@ -2986,7 +2983,7 @@ export class PrimalHud {
   }
 
   private updateLoadingOverlay(loading: PrimalLoadingState, useXbox: boolean): void {
-    const clamped = clamp01(loading.progress);
+    const clamped = clamp01Finite(loading.progress);
     const pct = Math.round(clamped * 100);
     if (pct !== this.lastLoadingPct) {
       this.lastLoadingPct = pct;
@@ -3074,7 +3071,7 @@ export class PrimalHud {
   private updateVignettes(snapshot: PrimalSnapshot): void {
     const inPlay = snapshot.mode === "playing";
     const p = snapshot.player;
-    const hurtBucket = inPlay ? Math.round(clamp01(p.hurtFlash) * 20) : 0;
+    const hurtBucket = inPlay ? Math.round(clamp01Finite(p.hurtFlash) * 20) : 0;
     const coldOn = inPlay && p.isCold;
     const venomOn = inPlay && p.venomTimer > 0;
     const underwaterOn = inPlay && p.underwater;
@@ -3360,7 +3357,7 @@ export class PrimalHud {
         continue;
       }
 
-      const alphaBucket = Math.round(clamp01(item.remaining) * 10);
+      const alphaBucket = Math.round(clamp01Finite(item.remaining) * 10);
       if (!ref.lastVisible) {
         ref.lastVisible = true;
         ref.el.classList.add("visible");
@@ -3537,7 +3534,7 @@ export class PrimalHud {
         this.bossHpTextEl.textContent = `${String(hpInt)} / ${String(maxHpInt)}`;
       }
       if (this.bossHpFillEl) {
-        this.bossHpFillEl.style.transform = `scaleX(${String(clamp01(boss.hp / maxHpInt))})`;
+        this.bossHpFillEl.style.transform = `scaleX(${String(clamp01Finite(boss.hp / maxHpInt))})`;
       }
     }
   }
@@ -3799,7 +3796,7 @@ export class PrimalHud {
         this.scanHpTextEl.textContent = `${String(hpInt)} / ${String(maxHpInt)}`;
       }
       if (this.scanHpFillEl) {
-        this.scanHpFillEl.style.transform = `scaleX(${String(clamp01(focused.hp / maxHpInt))})`;
+        this.scanHpFillEl.style.transform = `scaleX(${String(clamp01Finite(focused.hp / maxHpInt))})`;
       }
     }
 
@@ -3813,7 +3810,7 @@ export class PrimalHud {
         this.scanTorporTextEl.textContent = `${String(torporInt)} / ${String(maxTorporInt)}`;
       }
       if (this.scanTorporFillEl) {
-        this.scanTorporFillEl.style.transform = `scaleX(${String(clamp01(focused.torpor / maxTorporInt))})`;
+        this.scanTorporFillEl.style.transform = `scaleX(${String(clamp01Finite(focused.torpor / maxTorporInt))})`;
       }
     }
 
@@ -3827,7 +3824,7 @@ export class PrimalHud {
         this.scanTameTextEl.textContent = `${String(tamePct)}% · ${String(tePct)}% TE${hungerReady ? " · HUNGRY" : ""}`;
       }
       if (this.scanTameFillEl) {
-        this.scanTameFillEl.style.transform = `scaleX(${String(clamp01(focused.tameProgress / 100))})`;
+        this.scanTameFillEl.style.transform = `scaleX(${String(clamp01Finite(focused.tameProgress / 100))})`;
       }
     }
 
@@ -3929,7 +3926,7 @@ export class PrimalHud {
         this.mountHpTextEl.textContent = `${String(hpInt)} / ${String(maxHpInt)}`;
       }
       if (this.mountHpFillEl) {
-        this.mountHpFillEl.style.transform = `scaleX(${String(clamp01(mount.hp / maxHpInt))})`;
+        this.mountHpFillEl.style.transform = `scaleX(${String(clamp01Finite(mount.hp / maxHpInt))})`;
       }
     }
 
@@ -3944,7 +3941,7 @@ export class PrimalHud {
         this.mountStamTextEl.textContent = `${String(stamInt)} / ${String(maxStamInt)}`;
       }
       if (this.mountStamFillEl) {
-        this.mountStamFillEl.style.transform = `scaleX(${String(clamp01(mount.stamina / maxStamInt))})`;
+        this.mountStamFillEl.style.transform = `scaleX(${String(clamp01Finite(mount.stamina / maxStamInt))})`;
       }
     }
 
@@ -3978,7 +3975,7 @@ export class PrimalHud {
   ): void {
     const ref = this.vitalCells.get(key);
     if (!ref) return;
-    ref.fill.style.transform = `scaleY(${String(clamp01(ratio))})`;
+    ref.fill.style.transform = `scaleY(${String(clamp01Finite(ratio))})`;
     ref.num.textContent = label;
     ref.cell.classList.toggle("low", isLow);
     ref.cell.classList.toggle("level-ready", extraClass === "level-ready");
@@ -4003,7 +4000,7 @@ export class PrimalHud {
     const showOxygen = p.inWater || p.underwater || p.oxygen < p.maxOxygen - 0.5;
     const weight = Math.round(p.weight);
     const maxWeight = Math.max(1, Math.round(p.maxWeight));
-    const xpPct = Math.round(clamp01(p.xp / Math.max(1, p.xpToNext)) * 100);
+    const xpPct = Math.round(clamp01Finite(p.xp / Math.max(1, p.xpToNext)) * 100);
     const venom = p.venomTimer > 0;
     const xpBoostOn = p.xpBoostTimer > 0;
 
@@ -4032,7 +4029,7 @@ export class PrimalHud {
         this.playerTorporValEl.textContent = `${String(torporInt)} / ${String(maxTorporInt)}`;
       }
       if (this.playerTorporFillEl) {
-        this.playerTorporFillEl.style.transform = `scaleX(${String(clamp01(p.torpor / maxTorporInt))})`;
+        this.playerTorporFillEl.style.transform = `scaleX(${String(clamp01Finite(p.torpor / maxTorporInt))})`;
       }
     }
 
@@ -4198,7 +4195,7 @@ export class PrimalHud {
       // 3px Bottom Durability / Torch Fuel Strip
       const durRatio = slot.unlocked
         ? slot.durability !== null
-          ? clamp01(slot.durability)
+          ? clamp01Finite(slot.durability)
           : 1
         : 0;
       const durPct = Math.round(durRatio * 100);
@@ -4224,7 +4221,7 @@ export class PrimalHud {
   }
 
   private updateAdsBrackets(aimDrawProgress: number): void {
-    const drawBucket = Math.round(clamp01(aimDrawProgress) * 20);
+    const drawBucket = Math.round(clamp01Finite(aimDrawProgress) * 20);
     if (drawBucket === this.lastAdsDrawBucket) {
       return;
     }
@@ -4265,7 +4262,7 @@ export class PrimalHud {
       const progress = 1 - slot.remaining / DAMAGE_NUMBER_DURATION_SEC;
       const y = Math.round(slot.startY - progress * 48);
       const alpha =
-        Math.round(clamp01(slot.remaining / (DAMAGE_NUMBER_DURATION_SEC * 0.45)) * 10) / 10;
+        Math.round(clamp01Finite(slot.remaining / (DAMAGE_NUMBER_DURATION_SEC * 0.45)) * 10) / 10;
       slot.el.style.transform = `translate(calc(${String(Math.round(slot.startX))}px - 50%), ${String(y)}px)`;
       slot.el.style.opacity = String(alpha);
     }
@@ -4371,7 +4368,7 @@ export class PrimalHud {
   }
 
   private syncPromptHoldFill(progress: number): void {
-    const step = Math.round(clamp01(progress) * PROMPT_HOLD_STEPS);
+    const step = Math.round(clamp01Finite(progress) * PROMPT_HOLD_STEPS);
     if (step === this.lastPromptHoldStep || !this.promptHoldFillEl) {
       return;
     }

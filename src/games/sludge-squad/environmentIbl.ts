@@ -10,6 +10,8 @@ import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { CubeMapToSphericalPolynomialTools } from "@babylonjs/core/Misc/HighDynamicRange/cubemapToSphericalPolynomial";
 import type { Scene } from "@babylonjs/core/scene";
+import { cubeFaceDirection, hasWebGlContext } from "../../shared/babylonSceneUtils.ts";
+import { clampByte, lerp, smoothstep01 } from "../../shared/gameMath.ts";
 import type { OperationId, SkyDomeBiomeId } from "./types.ts";
 
 export interface ShadowCasterRegistrar {
@@ -219,82 +221,6 @@ const OUTPOST_DIR_X = OUTPOST_RAW_X * OUTPOST_INV_LEN;
 const OUTPOST_DIR_Y = OUTPOST_RAW_Y * OUTPOST_INV_LEN;
 const OUTPOST_DIR_Z = OUTPOST_RAW_Z * OUTPOST_INV_LEN;
 
-function clampByte(value: number): number {
-  if (value <= 0) {
-    return 0;
-  }
-  if (value >= 255) {
-    return 255;
-  }
-  return (value + 0.5) | 0;
-}
-
-function clamp01(value: number): number {
-  if (value <= 0) {
-    return 0;
-  }
-  if (value >= 1) {
-    return 1;
-  }
-  return value;
-}
-
-function smoothstep01(t: number): number {
-  const c = clamp01(t);
-  return c * c * (3 - 2 * c);
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function sampleFaceDirection(
-  faceIndex: number,
-  u: number,
-  v: number,
-  out: [number, number, number],
-): void {
-  let dx: number;
-  let dy: number;
-  let dz: number;
-  switch (faceIndex) {
-    case 0: // +X (right)
-      dx = 1;
-      dy = -v;
-      dz = -u;
-      break;
-    case 1: // -X (left)
-      dx = -1;
-      dy = -v;
-      dz = u;
-      break;
-    case 2: // +Y (up / sky zenith)
-      dx = u;
-      dy = 1;
-      dz = v;
-      break;
-    case 3: // -Y (down / forest floor bounce)
-      dx = u;
-      dy = -1;
-      dz = -v;
-      break;
-    case 4: // +Z (front)
-      dx = u;
-      dy = -v;
-      dz = 1;
-      break;
-    default: // -Z (back)
-      dx = -u;
-      dy = -v;
-      dz = -1;
-      break;
-  }
-  const invLen = 1 / Math.hypot(dx, dy, dz);
-  out[0] = dx * invLen;
-  out[1] = dy * invLen;
-  out[2] = dz * invLen;
-}
-
 /**
  * Synthesizes 6 deterministic RGBA cubemap faces (+X, -X, +Y, -Y, +Z, -Z)
  * for any of the 5 biomes for zero-CDN PBR IBL & wet puddle reflections.
@@ -328,7 +254,7 @@ export function buildTwilightCubeFaces(
         const v = ((py + 0.5) / faceSize) * 2 - 1;
         for (let px = 0; px < faceSize; px += 1) {
           const u = ((px + 0.5) / faceSize) * 2 - 1;
-          sampleFaceDirection(faceIndex, u, v, dir);
+          cubeFaceDirection(faceIndex, u, v, dir);
           const nx = dir[0];
           const ny = dir[1];
           const nz = dir[2];
@@ -415,7 +341,7 @@ export function buildTwilightCubeFaces(
       const v = ((py + 0.5) / faceSize) * 2 - 1;
       for (let px = 0; px < faceSize; px += 1) {
         const u = ((px + 0.5) / faceSize) * 2 - 1;
-        sampleFaceDirection(faceIndex, u, v, dir);
+        cubeFaceDirection(faceIndex, u, v, dir);
         const nx = dir[0];
         const ny = dir[1];
         const nz = dir[2];
@@ -514,16 +440,6 @@ export function applyOperationColorGrading(
   ip.vignetteWeight = preset.vignetteWeight;
   ip.vignetteStretch = preset.vignetteStretch;
   ip.vignetteColor.set(preset.vignetteR, preset.vignetteG, preset.vignetteB, 1);
-}
-
-function canUseWebGlEnvironment(scene: Scene): boolean {
-  const engine = scene.getEngine();
-  if (!engine.getRenderingCanvas()) {
-    return false;
-  }
-  // Headless NullEngine can be constructed with a mock renderingCanvas in unit tests
-  // while still lacking a live WebGL context (_gl === undefined).
-  return Boolean(Reflect.get(engine, "_gl"));
 }
 
 const glowAllowlistByScene = new WeakMap<Scene, Set<number>>();
@@ -644,7 +560,7 @@ function createBiomeCubeTexture(scene: Scene, data: BiomeCubeData): RawCubeTextu
 export function setupPs3Environment(scene: Scene): Ps3EnvironmentBundle {
   applyOperationColorGrading(scene, "sludge-valley");
 
-  if (!canUseWebGlEnvironment(scene)) {
+  if (!hasWebGlContext(scene)) {
     return {
       envTexture: null,
       glowLayer: null,

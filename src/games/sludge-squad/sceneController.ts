@@ -14,16 +14,19 @@ import type { Observer } from "@babylonjs/core/Misc/observable";
 import { PostProcess } from "@babylonjs/core/PostProcesses/postProcess";
 import type { Scene } from "@babylonjs/core/scene";
 import {
+  type ConcurrentQueueHandle,
   createFrameYielder,
+  type FrameYielder,
   muteSceneForLoading,
   nowPerfMs,
-  shouldUseProgressiveLoading,
-  type ConcurrentQueueHandle,
-  type FrameYielder,
   type SceneRenderMuteHandle,
+  shouldUseProgressiveLoading,
 } from "../../shared/babylonLoading.ts";
+import { CameraShake } from "../../shared/cameraShake.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
+import { clamp } from "../../shared/gameMath.ts";
 import { isXboxHostApp } from "../../shared/hostBridge.ts";
+import { getActiveInputMode } from "../../shared/hudDom.ts";
 import type { InputBinding, InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { PointerLockController } from "../../shared/pointerLock.ts";
@@ -752,10 +755,6 @@ export function createTransparentSubMeshComparator(camera: {
   };
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
 function isCommandoClassId(value: unknown): value is CommandoClassId {
   return typeof value === "string" && (CLASS_ORDER as readonly string[]).includes(value);
 }
@@ -1030,8 +1029,7 @@ export class SludgeSquadSceneController {
   private currentFov = BASE_FPS_FOV;
   private lastSyncedVehicleCameraMode: VehicleCameraMode = "chase";
   private currentEyeHeight = PLAYER_EYE_HEIGHT;
-  private shakeTime = 0;
-  private shakeIntensity = 0;
+  private readonly shake = new CameraShake();
   private cachedFxPointLight: PointLight | null = null;
   private readonly blastLightColor = Color3.FromHexString("#FF9933");
   private readonly fireballWarmColor = Color3.FromHexString("#FF8A38");
@@ -2204,14 +2202,7 @@ export class SludgeSquadSceneController {
   }
 
   private getActiveInputMode(): InputDisplayMode {
-    if (this.debugInputModeOverride !== null) {
-      return this.debugInputModeOverride;
-    }
-    const activeBinding = this.context.input.getLastActiveBinding?.();
-    if (activeBinding) {
-      return activeBinding.kind === "gamepad" ? "xbox" : "keyboard-mouse";
-    }
-    return this.context.input.getSnapshot().gamepadConnected ? "xbox" : "keyboard-mouse";
+    return this.debugInputModeOverride ?? getActiveInputMode(this.context.input);
   }
 
   private hydrateSimFromProgress(): void {
@@ -2634,8 +2625,7 @@ export class SludgeSquadSceneController {
     this.resetMovementLatchState();
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
-    this.shakeTime = 0;
-    this.shakeIntensity = 0;
+    this.shake.reset();
     this.currentEyeHeight = PLAYER_EYE_HEIGHT;
     this.resetBlastFlashState();
     this.wasPlayerAirborne = false;
@@ -2685,8 +2675,7 @@ export class SludgeSquadSceneController {
     this.resetMovementLatchState();
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
-    this.shakeTime = 0;
-    this.shakeIntensity = 0;
+    this.shake.reset();
     this.currentEyeHeight = PLAYER_EYE_HEIGHT;
     this.resetBlastFlashState();
     this.wasPlayerAirborne = false;
@@ -2745,11 +2734,6 @@ export class SludgeSquadSceneController {
     }
     this.pointerLock.release();
     this.context.returnToLauncher();
-  }
-
-  private addCameraShake(intensity: number, durationSec: number): void {
-    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
-    this.shakeTime = Math.max(this.shakeTime, durationSec);
   }
 
   private resetBlastFlashState(): void {
@@ -3714,7 +3698,7 @@ export class SludgeSquadSceneController {
               2.6,
               9.0,
             );
-            this.addCameraShake(0.032, 0.14);
+            this.shake.add(0.032, 0.14);
             this.queueRumble(canRumble, 130, 0.72, 0.65);
           } else if (ev.weapon === "mk110-sniper") {
             this.triggerMuzzleLightFlash(
@@ -3724,7 +3708,7 @@ export class SludgeSquadSceneController {
               2.9,
               10.0,
             );
-            this.addCameraShake(0.028, 0.13);
+            this.shake.add(0.028, 0.13);
             this.queueRumble(canRumble, 115, 0.68, 0.58);
           } else if (ev.weapon === "casull-revolver") {
             this.triggerMuzzleLightFlash(
@@ -3734,7 +3718,7 @@ export class SludgeSquadSceneController {
               2.4,
               8.5,
             );
-            this.addCameraShake(0.02, 0.1);
+            this.shake.add(0.02, 0.1);
             this.queueRumble(canRumble, 90, 0.55, 0.42);
           } else if (ev.weapon === "keris-smg") {
             this.triggerMuzzleLightFlash(
@@ -3744,7 +3728,7 @@ export class SludgeSquadSceneController {
               1.6,
               6.5,
             );
-            this.addCameraShake(0.005, 0.04);
+            this.shake.add(0.005, 0.04);
             this.queueRumble(canRumble, 35, 0.24, 0.12);
           } else if (ev.weapon === "thumper-gl") {
             this.triggerMuzzleLightFlash(
@@ -3754,7 +3738,7 @@ export class SludgeSquadSceneController {
               2.2,
               8.0,
             );
-            this.addCameraShake(0.026, 0.12);
+            this.shake.add(0.026, 0.12);
             this.queueRumble(canRumble, 110, 0.6, 0.5);
           } else if (ev.weapon === "flamethrower") {
             this.queueRumble(canRumble, 55, 0.28, 0.12);
@@ -3766,7 +3750,7 @@ export class SludgeSquadSceneController {
               2.0,
               7.5,
             );
-            this.addCameraShake(0.008, 0.06);
+            this.shake.add(0.008, 0.06);
             this.queueRumble(canRumble, 48, 0.34, 0.18);
           }
           break;
@@ -3780,7 +3764,7 @@ export class SludgeSquadSceneController {
             3.4,
             11.0,
           );
-          this.addCameraShake(0.012, 0.07);
+          this.shake.add(0.012, 0.07);
           this.queueRumble(canRumble, 55, 0.42, 0.24);
           break;
         }
@@ -3789,7 +3773,7 @@ export class SludgeSquadSceneController {
           if (ev.hitCount > 0) {
             this.meleePitchKickSec = heavyMelee ? 0.11 : 0.09;
             this.meleePitchKickPeak = heavyMelee ? 0.068 : 0.055;
-            this.addCameraShake(heavyMelee ? 0.044 : 0.034, heavyMelee ? 0.19 : 0.16);
+            this.shake.add(heavyMelee ? 0.044 : 0.034, heavyMelee ? 0.19 : 0.16);
             this.queueRumble(
               canRumble,
               heavyMelee ? 185 : 150,
@@ -3812,7 +3796,7 @@ export class SludgeSquadSceneController {
         }
         case "enemy-killed": {
           if (ev.roadkill) {
-            this.addCameraShake(0.038, 0.18);
+            this.shake.add(0.038, 0.18);
             this.queueRumble(canRumble, 185, 0.7, 0.85);
           }
           break;
@@ -3826,7 +3810,7 @@ export class SludgeSquadSceneController {
             ev.kind === "mortar";
           const dist = Math.hypot(ev.x - listenerX, ev.z - listenerZ);
           const distFactor = clamp(1 - dist / 30, 0.2, 1);
-          this.addCameraShake((heavy ? 0.16 : 0.11) * distFactor, heavy ? 0.45 : 0.34);
+          this.shake.add((heavy ? 0.16 : 0.11) * distFactor, heavy ? 0.45 : 0.34);
           if (dist <= 16) {
             this.blastFovKickSec = 0.08;
             this.blastFovKickPeak = (heavy ? 0.036 : 0.024) * clamp(1 - dist / 16, 0.35, 1);
@@ -3838,12 +3822,12 @@ export class SludgeSquadSceneController {
           break;
         }
         case "emp-blast": {
-          this.addCameraShake(0.062, 0.3);
+          this.shake.add(0.062, 0.3);
           this.queueRumble(canRumble, 280, 0.92, 0.88);
           break;
         }
         case "winch-tick": {
-          this.addCameraShake(ev.pullingGate ? 0.022 : 0.01, 0.1);
+          this.shake.add(ev.pullingGate ? 0.022 : 0.01, 0.1);
           this.queueRumble(
             canRumble,
             95,
@@ -3904,16 +3888,16 @@ export class SludgeSquadSceneController {
         }
         case "boss-attack": {
           if (ev.kind === "slam-impact" || ev.kind === "charge-crash") {
-            this.addCameraShake(0.082, 0.42);
+            this.shake.add(0.082, 0.42);
             this.queueRumble(canRumble, 340, 0.9, 1.0);
           } else if (ev.kind === "goon-slam") {
-            this.addCameraShake(0.055, 0.26);
+            this.shake.add(0.055, 0.26);
             this.queueRumble(canRumble, 220, 0.72, 0.78);
           } else if (ev.kind === "artillery-launch") {
-            this.addCameraShake(0.025, 0.18);
+            this.shake.add(0.025, 0.18);
             this.queueRumble(canRumble, 130, 0.42, 0.36);
           } else {
-            this.addCameraShake(0.02, 0.16);
+            this.shake.add(0.02, 0.16);
             this.queueRumble(canRumble, 110, 0.38, 0.32);
           }
           break;
@@ -3923,17 +3907,17 @@ export class SludgeSquadSceneController {
           break;
         }
         case "skill-used": {
-          this.addCameraShake(0.022, 0.14);
+          this.shake.add(0.022, 0.14);
           this.queueRumble(canRumble, 140, 0.6, 0.45);
           break;
         }
         case "player-hurt": {
-          this.addCameraShake(0.045, 0.22);
+          this.shake.add(0.045, 0.22);
           this.queueRumble(canRumble, 190, 0.75, 0.85);
           break;
         }
         case "boss-spawned": {
-          this.addCameraShake(0.07, 0.45);
+          this.shake.add(0.07, 0.45);
           this.queueRumble(canRumble, 380, 0.85, 0.95);
           break;
         }
@@ -3962,7 +3946,7 @@ export class SludgeSquadSceneController {
           break;
         }
         case "player-downed": {
-          this.addCameraShake(0.06, 0.35);
+          this.shake.add(0.06, 0.35);
           this.queueRumble(canRumble, 260, 0.8, 0.9);
           break;
         }
@@ -3979,7 +3963,7 @@ export class SludgeSquadSceneController {
           break;
         }
         case "vehicle-hull-hit": {
-          this.addCameraShake(0.028, 0.14);
+          this.shake.add(0.028, 0.14);
           this.queueRumble(canRumble, 140, 0.65, 0.6);
           break;
         }
@@ -3992,7 +3976,7 @@ export class SludgeSquadSceneController {
           break;
         }
         case "horde-roar": {
-          this.addCameraShake(0.018, 0.22);
+          this.shake.add(0.018, 0.22);
           break;
         }
         case "fortification-cycle": {
@@ -4000,7 +3984,7 @@ export class SludgeSquadSceneController {
           break;
         }
         case "gallagher-shockwave": {
-          this.addCameraShake(0.14, 0.52);
+          this.shake.add(0.14, 0.52);
           this.blastFovKickSec = 0.08;
           this.blastFovKickPeak = 0.04;
           this.triggerBlastLightFlash(ev.x, sampleTerrainHeight(ev.x, ev.z) + 1.8, ev.z, true, 14);
@@ -4021,7 +4005,7 @@ export class SludgeSquadSceneController {
           break;
         }
         case "vehicle-clinger-latch": {
-          this.addCameraShake(0.024, 0.12);
+          this.shake.add(0.024, 0.12);
           this.queueRumble(canRumble, 120, 0.55, 0.48);
           break;
         }
@@ -4030,7 +4014,7 @@ export class SludgeSquadSceneController {
           break;
         }
         case "winch-cable-snap": {
-          this.addCameraShake(0.04, 0.18);
+          this.shake.add(0.04, 0.18);
           this.queueRumble(canRumble, 180, 0.72, 0.68);
           break;
         }
@@ -4048,12 +4032,12 @@ export class SludgeSquadSceneController {
           break;
         }
         case "skunk-tank-pop": {
-          this.addCameraShake(0.032, 0.16);
+          this.shake.add(0.032, 0.16);
           this.queueRumble(canRumble, 145, 0.65, 0.55);
           break;
         }
         case "snare-vine-snap": {
-          this.addCameraShake(0.035, 0.18);
+          this.shake.add(0.035, 0.18);
           this.queueRumble(canRumble, 160, 0.7, 0.58);
           break;
         }
@@ -4066,25 +4050,25 @@ export class SludgeSquadSceneController {
           break;
         }
         case "weapon-cycle": {
-          this.addCameraShake(0.004, 0.06);
+          this.shake.add(0.004, 0.06);
           this.queueRumble(canRumble, 45, 0.22, 0.1);
           break;
         }
         case "player-land": {
           const impact = clamp(ev.impact, 0, 1);
           if (impact > 0.15) {
-            this.addCameraShake(0.018 * impact, 0.12);
+            this.shake.add(0.018 * impact, 0.12);
             this.queueRumble(canRumble, 40 + 70 * impact, 0.18 * impact, 0.5 * impact);
           }
           break;
         }
         case "player-dodge": {
-          this.addCameraShake(0.007, 0.1);
+          this.shake.add(0.007, 0.1);
           this.queueRumble(canRumble, 60, 0.26, 0.16);
           break;
         }
         case "church-bell": {
-          this.addCameraShake(0.02, 0.25);
+          this.shake.add(0.02, 0.25);
           this.queueRumble(canRumble, 190, 0.45, 0.55);
           break;
         }
@@ -4373,17 +4357,13 @@ export class SludgeSquadSceneController {
     let shakeYaw = 0;
     const liveFirstPerson = !this.frozen && !this.isPaused && this.isLiveFirstPersonActive();
     const simShake = liveFirstPerson ? this.sim.cameraShake : 0;
-    if (liveFirstPerson && (this.shakeTime > 0 || simShake > 0.001)) {
-      this.shakeTime = Math.max(0, this.shakeTime - dt);
-      const localDecay =
-        this.shakeIntensity * (this.shakeTime > 0 ? Math.min(1, this.shakeTime * 5.5) : 0);
+    if (liveFirstPerson && (this.shake.remainingSec > 0 || simShake > 0.001)) {
+      const localDecay = this.shake.advance(dt, 5.5);
       const combinedShake = Math.max(localDecay, simShake);
-      const t = (this.shakeTime > 0 ? this.shakeTime : this.sim.visualTimeSec) * 52;
+      const t =
+        (this.shake.remainingSec > 0 ? this.shake.remainingSec : this.sim.visualTimeSec) * 52;
       shakePitch = Math.sin(t * 1.3) * combinedShake;
       shakeYaw = Math.cos(t * 1.7) * combinedShake * 0.72;
-      if (this.shakeTime === 0) {
-        this.shakeIntensity = 0;
-      }
     }
 
     let blastFovKick = 0;
@@ -4700,8 +4680,7 @@ export class SludgeSquadSceneController {
       this.hordeMusicActive = false;
       this.hordeMusicCalmSec = 0;
       this.chaseOcclusion.snap();
-      this.shakeTime = 0;
-      this.shakeIntensity = 0;
+      this.shake.reset();
       this.currentEyeHeight = PLAYER_EYE_HEIGHT;
       this.resetBlastFlashState();
       this.wasPlayerAirborne = false;
@@ -6158,8 +6137,7 @@ export class SludgeSquadSceneController {
           this.sim.godMode = typeof value === "boolean" ? value : !this.sim.godMode;
         },
         resetVisualPhase: () => {
-          this.shakeTime = 0;
-          this.shakeIntensity = 0;
+          this.shake.reset();
           this.resetBlastFlashState();
           this.sim.resetVisualPhase();
           this.syncVisualsAndHud(0);

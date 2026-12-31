@@ -1,3 +1,4 @@
+import { clamp01Finite } from "../../shared/gameMath.ts";
 import {
   ALL_DINO_STATS,
   ALL_PLAYER_STATS,
@@ -15,7 +16,6 @@ import {
   type ControlHint,
   appendControlHint,
   buildIconSvg,
-  clamp01,
   renderControlHints,
 } from "./hudStyles.ts";
 import {
@@ -1503,7 +1503,7 @@ function buildCenterBar(
   track.className = "primal-bar-track";
   const fill = doc.createElement("div");
   fill.className = `primal-bar-fill ${variant}`;
-  fill.style.transform = `scaleX(${String(clamp01(ratio))})`;
+  fill.style.transform = `scaleX(${String(clamp01Finite(ratio))})`;
   track.appendChild(fill);
 
   row.appendChild(meta);

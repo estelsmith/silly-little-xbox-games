@@ -40,6 +40,14 @@ import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPi
 import { SSAO2RenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/ssao2RenderingPipeline";
 import { Scene } from "@babylonjs/core/scene";
 import type { FloatArray, IndicesArray } from "@babylonjs/core/types";
+import { cubeFaceDirection, hasWebGlContext } from "../../shared/babylonSceneUtils.ts";
+import {
+  clamp01,
+  clampByte,
+  createSeededRandom,
+  lerp,
+  smoothstep01,
+} from "../../shared/gameMath.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import {
   BEACH_SAND_ALBEDO_ASSET,
@@ -1221,39 +1229,6 @@ interface SoaringPteranodon {
   readonly centerZ: number;
 }
 
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
-
-function clampByte(value: number): number {
-  if (value <= 0) {
-    return 0;
-  }
-  if (value >= 255) {
-    return 255;
-  }
-  return (value + 0.5) | 0;
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function smoothstep01(t: number): number {
-  const c = clamp01(t);
-  return c * c * (3 - 2 * c);
-}
-
-function createSeededRng(seed: number): () => number {
-  let state = seed >>> 0;
-  return (): number => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 function hashGrid2D(ix: number, iy: number, period: number, seed: number): number {
   const wx = ((ix % period) + period) % period;
   const wy = ((iy % period) + period) % period;
@@ -1277,61 +1252,6 @@ function periodicValueNoise(u: number, v: number, freq: number, seed: number): n
   const d = hashGrid2D(ix + 1, iy + 1, freq, seed);
 
   return lerp(lerp(a, b, tx), lerp(c, d, tx), ty);
-}
-
-function canUseWebGlEnvironment(scene: Scene): boolean {
-  const engine = scene.getEngine();
-  if (!engine.getRenderingCanvas()) {
-    return false;
-  }
-  return Boolean(Reflect.get(engine, "_gl"));
-}
-
-function sampleCubeDirection(
-  faceIndex: number,
-  u: number,
-  v: number,
-  out: [number, number, number],
-): void {
-  let dx: number;
-  let dy: number;
-  let dz: number;
-  switch (faceIndex) {
-    case 0: // +X
-      dx = 1;
-      dy = -v;
-      dz = -u;
-      break;
-    case 1: // -X
-      dx = -1;
-      dy = -v;
-      dz = u;
-      break;
-    case 2: // +Y
-      dx = u;
-      dy = 1;
-      dz = v;
-      break;
-    case 3: // -Y
-      dx = u;
-      dy = -1;
-      dz = -v;
-      break;
-    case 4: // +Z
-      dx = u;
-      dy = -v;
-      dz = 1;
-      break;
-    default: // -Z
-      dx = -u;
-      dy = -v;
-      dz = -1;
-      break;
-  }
-  const invLen = 1 / Math.hypot(dx, dy, dz);
-  out[0] = dx * invLen;
-  out[1] = dy * invLen;
-  out[2] = dz * invLen;
 }
 
 function evaluateTropicalIblColor(
@@ -1388,7 +1308,7 @@ function evaluateTropicalIblColor(
 function createIslandEnvironmentIbl(scene: Scene): BaseTexture {
   const rgb: [number, number, number] = [0, 0, 0];
 
-  if (canUseWebGlEnvironment(scene)) {
+  if (hasWebGlContext(scene)) {
     const faceSize = IBL_CUBE_SIZE;
     const byteLen = faceSize * faceSize * 4;
     const faces: [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array] = [
@@ -1409,7 +1329,7 @@ function createIslandEnvironmentIbl(scene: Scene): BaseTexture {
         const v = ((py + 0.5) / faceSize) * 2 - 1;
         for (let px = 0; px < faceSize; px += 1) {
           const u = ((px + 0.5) / faceSize) * 2 - 1;
-          sampleCubeDirection(faceIdx, u, v, dir);
+          cubeFaceDirection(faceIdx, u, v, dir);
           evaluateTropicalIblColor(dir[0], dir[1], dir[2], rgb);
           buf[offset] = rgb[0];
           buf[offset + 1] = rgb[1];
@@ -1689,7 +1609,7 @@ function createWaterWaveNormalTexture(scene: Scene): RawTexture {
   const size = 256;
   const heights = new Float32Array(size * size);
   const normalData = new Uint8Array(size * size * 4);
-  const rng = createSeededRng(0x5ea5);
+  const rng = createSeededRandom(0x5ea5);
   const waveCount = 26;
   for (let w = 0; w < waveCount; w += 1) {
     const freq = 2 + Math.pow(w / (waveCount - 1), 1.35) * 24;
@@ -2061,7 +1981,7 @@ function createMeadowGrassCutoutTexture(scene: Scene): RawTexture {
   };
 
   // 1. 22 overlapping curving meadow grass blades (py=0 mossy root -> py=255 sunlit olive-gold tips)
-  const rng = createSeededRng(0x47524153);
+  const rng = createSeededRandom(0x47524153);
   const bladeCount = 22;
   for (let b = 0; b < bladeCount; b += 1) {
     const baseU = 0.08 + ((b + 0.15 + rng() * 0.7) / bladeCount) * 0.84;
@@ -2908,7 +2828,7 @@ function scaleMeshUvs(mesh: Mesh, uMul: number, vMul: number): void {
 function createSunCausticTexture(scene: Scene): RawTexture {
   const size = 256;
   const cells = 6;
-  const rng = createSeededRng(0xca57);
+  const rng = createSeededRandom(0xca57);
   const points = new Float32Array(cells * cells * 2);
   for (let i = 0; i < points.length; i += 1) {
     points[i] = 0.12 + rng() * 0.76;
@@ -3830,7 +3750,7 @@ export class PrimalWorldBuilder {
   constructor(scene: Scene, catalog: PrimalModelCatalog, options?: PrimalWorldBuilderOptions) {
     this.scene = scene;
     this.catalog = catalog;
-    this.isWebGl = canUseWebGlEnvironment(scene);
+    this.isWebGl = hasWebGlContext(scene);
     this.worldRoot = new TransformNode("primal-world-root", scene);
 
     scene.skipPointerMovePicking = true;
@@ -5736,7 +5656,7 @@ export class PrimalWorldBuilder {
 
     const starCount = 160;
     const starBuf = new Float32Array(starCount * 16);
-    const starRng = createSeededRng(0x53544152);
+    const starRng = createSeededRandom(0x53544152);
     for (let i = 0; i < starCount; i += 1) {
       const azimuth = starRng() * Math.PI * 2;
       const elev = 0.16 + starRng() * 1.25; // upper dome well above horizon
@@ -6956,7 +6876,7 @@ export class PrimalWorldBuilder {
     readonly driftwoodMatrices: Float32Array;
     readonly driftwoodAnchors: readonly GroundPropAnchor[];
   } {
-    const rng = createSeededRng(0x41524b47);
+    const rng = createSeededRandom(0x41524b47);
 
     // 1. ~360 smooth water-worn 80-tri beach pebbles & shells (1 single ThinInstance mesh, distance-filtered <= 85m)
     const pebbleMat = this.createSurfaceMat("primal-beach-pebbles-mat", {
@@ -7516,7 +7436,7 @@ export class PrimalWorldBuilder {
     root.parent = this.worldRoot;
 
     const rainMat = this.createEmissiveMat("primal-rain-mat", "#bfd8ee", true, 0.34, false);
-    const rng = createSeededRng(0x5241494e);
+    const rng = createSeededRandom(0x5241494e);
     const dropCount = 84;
     const pos = new Float32Array(dropCount * 4 * 3);
     const norm = new Float32Array(dropCount * 4 * 3);

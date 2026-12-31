@@ -1,4 +1,5 @@
 import type { GameDebugHandle } from "../../shared/debug.ts";
+import { isFiniteNumber } from "../../shared/gameMath.ts";
 import {
   ACTIVE_ITEMS,
   BOSSES,
@@ -90,10 +91,6 @@ export interface GungeonDebugSceneBridge {
   setSavedHearts(halfHearts: number): void;
   openSecretWall(): void;
   getTelemetry(): GungeonTelemetrySnapshot;
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
 }
 
 function isGungeoneerId(value: unknown): value is GungeoneerId {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createSeededRandom } from "../../shared/gameMath.ts";
 import { createMemoryStorage } from "../../../tests/helpers/memoryStorage.ts";
 import { GungeonAudio } from "./audio.ts";
 import {
@@ -49,7 +50,6 @@ import { createGungeonDebugHandle, type GungeonDebugSceneBridge } from "./debugH
 import {
   circleIntersectsBox,
   clampToRoomInterior,
-  createRng,
   generateChamberFloor,
   getRoomDoorPosition,
   getRoomElevatorPosition,
@@ -221,7 +221,7 @@ describe("catalog & constants", () => {
   });
 
   it("picks chest rarities across 5 chambers, respects Garrison unlockedGuns gating, and picks unowned loot deterministically", () => {
-    const rng = createRng(42);
+    const rng = createSeededRandom(42);
     const rarities = new Set<string>();
     for (let i = 0; i < 60; i += 1) {
       rarities.add(pickChestRarity(1, rng));
@@ -234,47 +234,51 @@ describe("catalog & constants", () => {
 
     // Locked hegemonyCost guns are excluded when unlockedGuns is empty
     for (let s = 1; s <= 30; s += 1) {
-      const pickedLocked = pickLootGun("black", [], createRng(s * 17), []);
+      const pickedLocked = pickLootGun("black", [], createSeededRandom(s * 17), []);
       expect(GUNS[pickedLocked].hegemonyCost).toBeUndefined();
     }
     // Unlocked hegemony gun becomes eligible
     const railgunOnly = pickLootGun(
       "black",
       LOOT_GUN_IDS.filter((id) => id !== "railgun"),
-      createRng(7),
+      createSeededRandom(7),
       ["railgun"],
     );
     expect(railgunOnly).toBe("railgun");
 
     // Avoids already owned guns until all loot guns are owned
     const partialOwned: GunId[] = ["ak-47", "shotgun-full", "laser-rifle"];
-    const picked = pickLootGun("green", partialOwned, createRng(7));
+    const picked = pickLootGun("green", partialOwned, createSeededRandom(7));
     expect(partialOwned).not.toContain(picked);
     // Fallback when all loot guns owned
-    const fallbackGun = pickLootGun("black", LOOT_GUN_IDS, createRng(7));
+    const fallbackGun = pickLootGun("black", LOOT_GUN_IDS, createSeededRandom(7));
     expect(LOOT_GUN_IDS).toContain(fallbackGun);
     // Edge rng > 1 fallback in pickChestRarity & far-tier fallback when all near-tier passives/actives are owned
     expect(pickChestRarity(1, () => 1.5)).toBe("blue");
     const blackNearPassives = LOOT_PASSIVE_IDS.filter(
       (id) => PASSIVES[id].tier === "black" || PASSIVES[id].tier === "red",
     );
-    expect(LOOT_PASSIVE_IDS).toContain(pickLootPassive("black", blackNearPassives, createRng(5)));
+    expect(LOOT_PASSIVE_IDS).toContain(
+      pickLootPassive("black", blackNearPassives, createSeededRandom(5)),
+    );
     const blackNearActives = LOOT_ACTIVE_IDS.filter(
       (id) => ACTIVE_ITEMS[id].tier === "black" || ACTIVE_ITEMS[id].tier === "red",
     );
-    expect(LOOT_ACTIVE_IDS).toContain(pickLootActive("black", blackNearActives, createRng(5)));
+    expect(LOOT_ACTIVE_IDS).toContain(
+      pickLootActive("black", blackNearActives, createSeededRandom(5)),
+    );
 
     // Avoids owned passives until all loot passives owned
-    const pickedPassive = pickLootPassive("blue", ["heart-holster"], createRng(9));
+    const pickedPassive = pickLootPassive("blue", ["heart-holster"], createSeededRandom(9));
     expect(pickedPassive).not.toBe("heart-holster");
-    const fallbackPassive = pickLootPassive("red", LOOT_PASSIVE_IDS, createRng(9));
+    const fallbackPassive = pickLootPassive("red", LOOT_PASSIVE_IDS, createSeededRandom(9));
     expect(LOOT_PASSIVE_IDS).toContain(fallbackPassive);
 
     // Avoids owned active items until all are owned
-    const pickedActive = pickLootActive("blue", ["medkit", "bomb"], createRng(11));
+    const pickedActive = pickLootActive("blue", ["medkit", "bomb"], createSeededRandom(11));
     expect(pickedActive).not.toBe("medkit");
     expect(pickedActive).not.toBe("bomb");
-    const fallbackActive = pickLootActive("green", LOOT_ACTIVE_IDS, createRng(11));
+    const fallbackActive = pickLootActive("green", LOOT_ACTIVE_IDS, createSeededRandom(11));
     expect(LOOT_ACTIVE_IDS).toContain(fallbackActive);
   });
 });

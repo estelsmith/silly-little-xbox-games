@@ -1,3 +1,5 @@
+import { clampFinite, nextLcgState, randomFromLcg, wrapAngle } from "../../shared/gameMath.ts";
+import { rayBoxDistance } from "../../shared/rayMath.ts";
 import { chopperSolidity, resolveCircleVsChopper } from "./chopperApproach.ts";
 import {
   ACID_PUDDLE_DURATION_SEC,
@@ -485,8 +487,8 @@ function sampleVehicleTerrainSuspension(
   const rawPitch = -Math.atan2(frontAvg - rearAvg, VEHICLE_WHEEL_HALF_L * 2);
   const rawRoll = Math.atan2(rightAvg - leftAvg, VEHICLE_WHEEL_HALF_W * 2);
   out.avgY = 0.25 * (hFL + hFR + hRL + hRR);
-  out.terrainPitch = Math.abs(rawPitch) < 1e-6 ? 0 : clamp(rawPitch, -0.38, 0.38);
-  out.terrainRoll = Math.abs(rawRoll) < 1e-6 ? 0 : clamp(rawRoll, -0.32, 0.32);
+  out.terrainPitch = Math.abs(rawPitch) < 1e-6 ? 0 : clampFinite(rawPitch, -0.38, 0.38);
+  out.terrainRoll = Math.abs(rawRoll) < 1e-6 ? 0 : clampFinite(rawRoll, -0.32, 0.32);
   return out;
 }
 
@@ -594,23 +596,6 @@ const ENEMY_SPECS: Readonly<Record<EnemyKind, EnemyArchetypeSpec>> = {
   },
 };
 
-function clamp(value: number, min: number, max: number, fallback = min): number {
-  if (!Number.isFinite(value)) {
-    return fallback;
-  }
-  return Math.max(min, Math.min(max, value));
-}
-
-function wrapAngleRad(angle: number): number {
-  if (!Number.isFinite(angle)) {
-    return 0;
-  }
-  let a = angle;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
-
 function createInitialAmmo(): Record<WeaponId, WeaponAmmoState> {
   return {
     "assault-rifle": {
@@ -642,75 +627,6 @@ function createInitialAmmo(): Record<WeaponId, WeaponAmmoState> {
       reserve: WEAPON_SPECS["thumper-gl"].maxReserve,
     },
   };
-}
-
-function rayVsAabbDist(
-  ox: number,
-  oy: number,
-  oz: number,
-  dx: number,
-  dy: number,
-  dz: number,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-  minZ: number,
-  maxZ: number,
-  maxDist: number,
-): number | null {
-  let tMin = 0;
-  let tMax = maxDist;
-
-  if (Math.abs(dx) < 1e-8) {
-    if (ox < minX || ox > maxX) return null;
-  } else {
-    const invDx = 1 / dx;
-    let t1 = (minX - ox) * invDx;
-    let t2 = (maxX - ox) * invDx;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) tMin = t1;
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return null;
-  }
-
-  if (Math.abs(dz) < 1e-8) {
-    if (oz < minZ || oz > maxZ) return null;
-  } else {
-    const invDz = 1 / dz;
-    let t1 = (minZ - oz) * invDz;
-    let t2 = (maxZ - oz) * invDz;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) tMin = t1;
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return null;
-  }
-
-  if (Math.abs(dy) < 1e-8) {
-    if (oy < minY || oy > maxY) return null;
-  } else {
-    const invDy = 1 / dy;
-    let t1 = (minY - oy) * invDy;
-    let t2 = (maxY - oy) * invDy;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tMin) tMin = t1;
-    if (t2 < tMax) tMax = t2;
-    if (tMin > tMax) return null;
-  }
-
-  return tMin >= 0 && tMin <= maxDist ? tMin : null;
 }
 
 /**
@@ -1437,7 +1353,7 @@ export class SludgeSquadSimulation {
   }
 
   step(dtSec: number, input: SimInputFrame): readonly SimEvent[] {
-    const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
+    const dt = Number.isFinite(dtSec) ? clampFinite(dtSec, 0, 0.1) : 0;
     this.pendingEvents.length = 0;
 
     if (dt <= 0) {
@@ -1683,7 +1599,7 @@ export class SludgeSquadSimulation {
 
     const reloadingRatio =
       this.player.reloadingSec > 0 && this.player.reloadDurationSec > 0
-        ? clamp(1 - this.player.reloadingSec / this.player.reloadDurationSec, 0, 1)
+        ? clampFinite(1 - this.player.reloadingSec / this.player.reloadDurationSec, 0, 1)
         : 0;
 
     let bossTelegraph: BossTelegraphKind = "none";
@@ -1725,7 +1641,7 @@ export class SludgeSquadSimulation {
       interactHoldProgress = this.debugHoldProgressOverride;
       interactHoldKind = this.debugHoldProgressOverride > 0 ? promptOut.kind : null;
     } else if (this.interactHoldKind !== null && this.interactHoldRequiredSec > 0) {
-      interactHoldProgress = clamp(
+      interactHoldProgress = clampFinite(
         this.interactHoldElapsedSec / this.interactHoldRequiredSec,
         0,
         1,
@@ -1738,7 +1654,7 @@ export class SludgeSquadSimulation {
     const hitMarkerKind: HitMarkerKind =
       this.player.hitMarkerKind ?? (this.player.hitMarkerCrit ? "crit" : "hit");
     const isHealingVignette = this.isPlayerInMedicHealDome();
-    const sludgeCoating = clamp(this.player.sludgeContamination / 100, 0, 1);
+    const sludgeCoating = clampFinite(this.player.sludgeContamination / 100, 0, 1);
     const lookYaw = this.player.inVehicle ? this.vehicle.turretYaw : this.player.yaw;
 
     let squadmatesOut: readonly SquadmateHudEntry[] = EMPTY_SQUADMATES_HUD;
@@ -1757,14 +1673,12 @@ export class SludgeSquadSimulation {
         entry.bleedoutSec = Math.max(0, mate.bleedoutSec);
         entry.cocooned = mate.cocooned === true;
         entry.cocoonRespawnSec = Math.max(0, mate.cocoonRespawnSec ?? 0);
-        entry.reviveProgress = clamp(mate.reviveProgress, 0, 1);
+        entry.reviveProgress = clampFinite(mate.reviveProgress, 0, 1);
         entry.spareParts = mate.spareParts;
         entry.medkits = mate.medkits;
         entry.skillReady = mate.skillReady;
         entry.distanceM = Math.round(Math.hypot(mdx, mdz));
-        entry.bearingDeg = Math.round(
-          (wrapAngleRad(Math.atan2(mdx, mdz) - lookYaw) * 180) / Math.PI,
-        );
+        entry.bearingDeg = Math.round((wrapAngle(Math.atan2(mdx, mdz) - lookYaw) * 180) / Math.PI);
       }
       squadmatesOut = this.hudSquadmatesScratch;
     }
@@ -1777,7 +1691,7 @@ export class SludgeSquadSimulation {
       this.hudActivePingScratch.label = this.activePing.label;
       this.hudActivePingScratch.distanceM = Math.round(Math.hypot(pdx, pdz));
       this.hudActivePingScratch.bearingDeg = Math.round(
-        (wrapAngleRad(Math.atan2(pdx, pdz) - lookYaw) * 180) / Math.PI,
+        (wrapAngle(Math.atan2(pdx, pdz) - lookYaw) * 180) / Math.PI,
       );
       activePingOut = this.hudActivePingScratch;
     }
@@ -1842,7 +1756,7 @@ export class SludgeSquadSimulation {
         nestsDestroyed,
         nestsTotal: this.nests.length,
         blastGateOpen: this.blastGateOpen,
-        blastGatePullRatio: clamp(this.blastGatePullSec / WINCH_GATE_PULL_SEC, 0, 1),
+        blastGatePullRatio: clampFinite(this.blastGatePullSec / WINCH_GATE_PULL_SEC, 0, 1),
         bossVisible: boss !== null,
         bossHp: boss ? Math.max(0, Math.ceil(boss.hp)) : 0,
         bossMaxHp: boss ? boss.maxHp : SLOB_BOSS_MAX_HP,
@@ -1910,7 +1824,7 @@ export class SludgeSquadSimulation {
         bleedoutSec: Math.max(0, this.player.bleedoutSec),
         cocooned: this.player.cocooned === true,
         cocoonSec: Math.max(0, this.player.cocoonSec ?? 0),
-        reviveProgress: clamp(this.player.reviveProgress, 0, 1),
+        reviveProgress: clampFinite(this.player.reviveProgress, 0, 1),
         medkits: this.player.medkits,
         maxMedkits: this.player.maxMedkits,
         hasSludgeSeed: this.player.hasSludgeSeed,
@@ -1969,7 +1883,7 @@ export class SludgeSquadSimulation {
     snap.nestsDestroyed = nestsDestroyed;
     snap.nestsTotal = this.nests.length;
     snap.blastGateOpen = this.blastGateOpen;
-    snap.blastGatePullRatio = clamp(this.blastGatePullSec / WINCH_GATE_PULL_SEC, 0, 1);
+    snap.blastGatePullRatio = clampFinite(this.blastGatePullSec / WINCH_GATE_PULL_SEC, 0, 1);
     snap.bossVisible = boss !== null;
     snap.bossHp = boss ? Math.max(0, Math.ceil(boss.hp)) : 0;
     snap.bossMaxHp = boss ? boss.maxHp : SLOB_BOSS_MAX_HP;
@@ -2037,7 +1951,7 @@ export class SludgeSquadSimulation {
     snap.bleedoutSec = Math.max(0, this.player.bleedoutSec);
     snap.cocooned = this.player.cocooned === true;
     snap.cocoonSec = Math.max(0, this.player.cocoonSec ?? 0);
-    snap.reviveProgress = clamp(this.player.reviveProgress, 0, 1);
+    snap.reviveProgress = clampFinite(this.player.reviveProgress, 0, 1);
     snap.medkits = this.player.medkits;
     snap.maxMedkits = this.player.maxMedkits;
     snap.hasSludgeSeed = this.player.hasSludgeSeed;
@@ -2097,7 +2011,7 @@ export class SludgeSquadSimulation {
         const dz = this.vehicle.z - this.player.z;
         slot.kind = "vehicle";
         slot.distanceM = Math.round(Math.hypot(dx, dz));
-        slot.bearingDeg = Math.round((wrapAngleRad(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
+        slot.bearingDeg = Math.round((wrapAngle(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
         out.push(slot);
         idx += 1;
       }
@@ -2123,7 +2037,7 @@ export class SludgeSquadSimulation {
         const dz = bestCrate.z - this.player.z;
         slot.kind = "crate";
         slot.distanceM = Math.round(Math.sqrt(bestCrateDistSq));
-        slot.bearingDeg = Math.round((wrapAngleRad(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
+        slot.bearingDeg = Math.round((wrapAngle(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
         out.push(slot);
         idx += 1;
       }
@@ -2149,7 +2063,7 @@ export class SludgeSquadSimulation {
         const dz = bestFuel.z - this.player.z;
         slot.kind = "fuel";
         slot.distanceM = Math.round(Math.sqrt(bestFuelDistSq));
-        slot.bearingDeg = Math.round((wrapAngleRad(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
+        slot.bearingDeg = Math.round((wrapAngle(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
         out.push(slot);
         idx += 1;
       }
@@ -2162,7 +2076,7 @@ export class SludgeSquadSimulation {
         const dz = this.sludgeSeed.z - this.player.z;
         slot.kind = "purple-drop";
         slot.distanceM = Math.round(Math.hypot(dx, dz));
-        slot.bearingDeg = Math.round((wrapAngleRad(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
+        slot.bearingDeg = Math.round((wrapAngle(Math.atan2(dx, dz) - lookYaw) * 180) / Math.PI);
         out.push(slot);
       }
     }
@@ -2208,13 +2122,13 @@ export class SludgeSquadSimulation {
   applyPersistentProgress(progress: PersistentProgress): void {
     const rawSludgite = progress.sludgite ?? 0;
     this.sludgite = Number.isFinite(rawSludgite)
-      ? clamp(Math.floor(rawSludgite), 0, MAX_PROGRESSION_VALUE)
+      ? clampFinite(Math.floor(rawSludgite), 0, MAX_PROGRESSION_VALUE)
       : 0;
     if (progress.classXp) {
       for (const cid of CLASS_ORDER) {
         const rawXp = progress.classXp[cid];
         this.classXp[cid] = Number.isFinite(rawXp)
-          ? clamp(Math.floor(rawXp), 0, MAX_PROGRESSION_VALUE)
+          ? clampFinite(Math.floor(rawXp), 0, MAX_PROGRESSION_VALUE)
           : 0;
       }
     }
@@ -2262,7 +2176,7 @@ export class SludgeSquadSimulation {
     const classSpec = CLASS_SPECS[this.classId];
     const nextMaxArmor = Math.round(vSpec.baseArmor * classSpec.vehicleArmorMult);
     const prevMax = Math.max(1, this.vehicle.maxArmor);
-    const ratio = clamp(this.vehicle.armor / prevMax, 0, 1);
+    const ratio = clampFinite(this.vehicle.armor / prevMax, 0, 1);
     this.vehicle.kind = kind;
     this.vehicle.maxArmor = nextMaxArmor;
     this.vehicle.armor = resetArmor ? nextMaxArmor : Math.round(nextMaxArmor * ratio);
@@ -2406,7 +2320,7 @@ export class SludgeSquadSimulation {
     if (!slot || slot.maxAmmo <= 0 || !Number.isFinite(ammo)) {
       return false;
     }
-    slot.ammo = clamp(Math.floor(ammo), 0, slot.maxAmmo);
+    slot.ammo = clampFinite(Math.floor(ammo), 0, slot.maxAmmo);
     return true;
   }
 
@@ -2575,8 +2489,16 @@ export class SludgeSquadSimulation {
     const defaultX = this.player.x + Math.sin(this.player.yaw) * 3.0;
     const defaultZ = this.player.z + Math.cos(this.player.yaw) * 3.0;
     const bound = this.world.arenaHalfExtent - 2.0;
-    const cx = clamp(typeof x === "number" && Number.isFinite(x) ? x : defaultX, -bound, bound);
-    const cz = clamp(typeof z === "number" && Number.isFinite(z) ? z : defaultZ, -bound, bound);
+    const cx = clampFinite(
+      typeof x === "number" && Number.isFinite(x) ? x : defaultX,
+      -bound,
+      bound,
+    );
+    const cz = clampFinite(
+      typeof z === "number" && Number.isFinite(z) ? z : defaultZ,
+      -bound,
+      bound,
+    );
     const can: FuelCanSimState = {
       id: `fuel-can-${String(this.nextEntityId++)}`,
       x: cx,
@@ -2685,7 +2607,7 @@ export class SludgeSquadSimulation {
     if (!Number.isFinite(distanceM)) {
       return;
     }
-    this.player.aimTargetDistanceM = clamp(distanceM, 0, 200);
+    this.player.aimTargetDistanceM = clampFinite(distanceM, 0, 200);
   }
 
   setBarracksTab(tab: BarracksTabId): void {
@@ -2726,8 +2648,8 @@ export class SludgeSquadSimulation {
     }
     this.player.y = sampleTerrainHeight(this.player.x, this.player.z);
     this.player.vy = 0;
-    this.player.yaw = wrapAngleRad(yaw);
-    this.player.pitch = clamp(pitch, -1.25, 1.25, 0);
+    this.player.yaw = wrapAngle(yaw);
+    this.player.pitch = clampFinite(pitch, -1.25, 1.25, 0);
     this.player.inMud = sampleMudFactor(this.world, this.player.x, this.player.z) > 0.15;
     if (this.player.inVehicle) {
       this.setVehiclePose(this.player.x, this.player.z, yaw, this.vehicle.speed);
@@ -2745,12 +2667,12 @@ export class SludgeSquadSimulation {
     );
     this.vehicle.x = resolved.x;
     this.vehicle.z = resolved.z;
-    this.vehicle.yaw = wrapAngleRad(yaw);
+    this.vehicle.yaw = wrapAngle(yaw);
     this.vehicle.turretYaw = this.vehicle.yaw;
     this.vehicle.turretPitch = 0;
     this.vehicle.turretAimYaw = this.vehicle.yaw;
     this.vehicle.turretAimPitch = 0.08;
-    this.vehicle.speed = clamp(
+    this.vehicle.speed = clampFinite(
       speed,
       -VEHICLE_REVERSE_SPEED,
       VEHICLE_SPECS[this.vehicle.kind].topSpeed,
@@ -2908,7 +2830,9 @@ export class SludgeSquadSimulation {
 
   spawnEmergingHordeAround(cx: number, cz: number, count: number, initialProgress = 0.45): void {
     const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
-    const safeProgress = Number.isFinite(initialProgress) ? clamp(initialProgress, 0, 0.99) : 0.45;
+    const safeProgress = Number.isFinite(initialProgress)
+      ? clampFinite(initialProgress, 0, 0.99)
+      : 0.45;
     const maxRegular = Math.round(MAX_ACTIVE_ZOMBIES * OPERATION_SPECS[this.operationId].swarmMult);
     for (let i = 0; i < safeCount; i += 1) {
       if (this.countAliveRegularZombies() >= maxRegular) {
@@ -2928,10 +2852,10 @@ export class SludgeSquadSimulation {
       return;
     }
     const bound = this.world.arenaHalfExtent - 1.0;
-    const cx = clamp(x, -bound, bound);
-    const cz = clamp(z, -bound, bound);
-    const safeRadius = clamp(radius, 0.8, 5.0, 2.4);
-    const safeTtl = clamp(ttlSec, 0.5, 10.0, 5.2);
+    const cx = clampFinite(x, -bound, bound);
+    const cz = clampFinite(z, -bound, bound);
+    const safeRadius = clampFinite(radius, 0.8, 5.0, 2.4);
+    const safeTtl = clampFinite(ttlSec, 0.5, 10.0, 5.2);
     if (this.groundFirePatches.length >= MAX_GROUND_FIRE_PATCHES) {
       this.groundFirePatches.shift();
     }
@@ -3173,7 +3097,7 @@ export class SludgeSquadSimulation {
       this.resetInteractHold(false);
       return;
     }
-    this.debugHoldProgressOverride = clamp(progress, 0, 1);
+    this.debugHoldProgressOverride = clampFinite(progress, 0, 1);
   }
 
   debugFireVehicleTurret(): void {
@@ -3386,8 +3310,8 @@ export class SludgeSquadSimulation {
           const bound = this.world.arenaHalfExtent - 1.5;
           const hitDist = raycastTerrain(ox, oy, oz, dx, dy, dz, PING_MAX_RANGE);
           const dist = hitDist ?? 24;
-          bestX = clamp(ox + dx * dist, -bound, bound);
-          bestZ = clamp(oz + dz * dist, -bound, bound);
+          bestX = clampFinite(ox + dx * dist, -bound, bound);
+          bestZ = clampFinite(oz + dz * dist, -bound, bound);
           bestY = sampleTerrainHeight(bestX, bestZ) + 0.25;
         }
       }
@@ -3476,7 +3400,7 @@ export class SludgeSquadSimulation {
     if (!Number.isFinite(hp)) {
       return;
     }
-    this.player.hp = clamp(hp, 0, PLAYER_OVERHEAL_CAP);
+    this.player.hp = clampFinite(hp, 0, PLAYER_OVERHEAL_CAP);
     this.playerDotRemainder = 0;
     if (this.player.hp > 0 && this.player.downed) {
       this.player.downed = false;
@@ -3489,7 +3413,7 @@ export class SludgeSquadSimulation {
 
   giveMedkit(count = 1): void {
     const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 1;
-    this.player.medkits = clamp(this.player.medkits + safeCount, 0, this.player.maxMedkits);
+    this.player.medkits = clampFinite(this.player.medkits + safeCount, 0, this.player.maxMedkits);
   }
 
   useMedkit(): boolean {
@@ -4022,8 +3946,8 @@ export class SludgeSquadSimulation {
   }
 
   private nextRandom(): number {
-    this.rngState = (Math.imul(this.rngState, 1664525) + 1013904223) >>> 0;
-    return this.rngState / 0x100000000;
+    this.rngState = nextLcgState(this.rngState);
+    return randomFromLcg(this.rngState);
   }
 
   private resolveDynamicCollisions(
@@ -4255,7 +4179,7 @@ export class SludgeSquadSimulation {
       if (this.player.screenBloodSec <= 0) {
         this.player.screenBloodIntensity = 0;
       } else {
-        this.player.screenBloodIntensity = clamp(
+        this.player.screenBloodIntensity = clampFinite(
           this.player.screenBloodIntensity * (this.player.screenBloodSec / prevSec),
           0,
           1,
@@ -4293,7 +4217,7 @@ export class SludgeSquadSimulation {
       this.player.hitIndicator.ttlSec = Math.max(0, this.player.hitIndicator.ttlSec - dt);
       this.player.hitIndicator.intensity =
         this.player.hitIndicator.ttlSec > 0
-          ? clamp(this.player.hitIndicator.ttlSec / HIT_INDICATOR_DURATION_SEC, 0, 1)
+          ? clampFinite(this.player.hitIndicator.ttlSec / HIT_INDICATOR_DURATION_SEC, 0, 1)
           : 0;
     }
 
@@ -4811,7 +4735,7 @@ export class SludgeSquadSimulation {
         if (target.kind === "revive-squadmate" && target.squadmateIndex >= 0) {
           const mate = this.squadmates[target.squadmateIndex];
           if (mate?.downed) {
-            mate.reviveProgress = clamp(
+            mate.reviveProgress = clampFinite(
               this.interactHoldElapsedSec / Math.max(0.01, target.durationSec),
               0,
               1,
@@ -5000,8 +4924,8 @@ export class SludgeSquadSimulation {
   private stepOnFootControl(dt: number, input: SimInputFrame): void {
     const aimDeltaYaw = Number.isFinite(input.aimDeltaYaw) ? input.aimDeltaYaw : 0;
     const aimDeltaPitch = Number.isFinite(input.aimDeltaPitch) ? input.aimDeltaPitch : 0;
-    this.player.yaw = wrapAngleRad(this.player.yaw + aimDeltaYaw);
-    this.player.pitch = clamp(this.player.pitch + aimDeltaPitch, -1.25, 1.25, 0);
+    this.player.yaw = wrapAngle(this.player.yaw + aimDeltaYaw);
+    this.player.pitch = clampFinite(this.player.pitch + aimDeltaPitch, -1.25, 1.25, 0);
 
     // Tactical Ping works even while downed or on-foot
     if (input.pingPressed) {
@@ -5026,8 +4950,8 @@ export class SludgeSquadSimulation {
 
       const rawMoveY = Number.isFinite(input.moveY) ? input.moveY : 0;
       const rawMoveX = Number.isFinite(input.moveX) ? input.moveX : 0;
-      const forwardInput = clamp(-rawMoveY, -1, 1, 0);
-      const strafeInput = clamp(rawMoveX, -1, 1, 0);
+      const forwardInput = clampFinite(-rawMoveY, -1, 1, 0);
+      const strafeInput = clampFinite(rawMoveX, -1, 1, 0);
       const moveLen = Math.hypot(forwardInput, strafeInput);
       const normForward = moveLen > 1 ? forwardInput / moveLen : forwardInput;
       const normStrafe = moveLen > 1 ? strafeInput / moveLen : strafeInput;
@@ -5128,8 +5052,8 @@ export class SludgeSquadSimulation {
 
     const rawMoveY = Number.isFinite(input.moveY) ? input.moveY : 0;
     const rawMoveX = Number.isFinite(input.moveX) ? input.moveX : 0;
-    const forwardInput = clamp(-rawMoveY, -1, 1, 0);
-    const strafeInput = clamp(rawMoveX, -1, 1, 0);
+    const forwardInput = clampFinite(-rawMoveY, -1, 1, 0);
+    const strafeInput = clampFinite(rawMoveX, -1, 1, 0);
     const moveMag = Math.hypot(forwardInput, strafeInput);
     const sinY = Math.sin(this.player.yaw);
     const cosY = Math.cos(this.player.yaw);
@@ -5501,7 +5425,7 @@ export class SludgeSquadSimulation {
       return false;
     }
     const doorLocalX = Math.sign(local.x) * VEHICLE_OBB_HALF_W;
-    const doorLocalZ = clamp(local.z, -0.75, 0.75);
+    const doorLocalZ = clampFinite(local.z, -0.75, 0.75);
     const cosY = Math.cos(this.vehicle.yaw);
     const sinY = Math.sin(this.vehicle.yaw);
     const doorWorldX = this.vehicle.x + doorLocalX * cosY + doorLocalZ * sinY;
@@ -5963,7 +5887,7 @@ export class SludgeSquadSimulation {
               : weapon === "flamethrower"
                 ? 0.14
                 : 0.34;
-    this.player.recoilKick = clamp(
+    this.player.recoilKick = clampFinite(
       this.player.recoilKick + baseRecoil * (this.player.crouching ? 0.5 : 1),
       0,
       1,
@@ -6019,7 +5943,7 @@ export class SludgeSquadSimulation {
         const yawOffset = (this.nextRandom() - 0.5) * 2 * spread;
         const pitchOffset = (this.nextRandom() - 0.5) * 2 * spread;
         const yaw = this.player.yaw + yawOffset;
-        const pitch = clamp(this.player.pitch + pitchOffset, -1.35, 1.35);
+        const pitch = clampFinite(this.player.pitch + pitchOffset, -1.35, 1.35);
         const dirX = Math.sin(yaw) * Math.cos(pitch);
         const dirY = -Math.sin(pitch);
         const dirZ = Math.cos(yaw) * Math.cos(pitch);
@@ -6075,9 +5999,11 @@ export class SludgeSquadSimulation {
       }
       const boxTopY =
         box.topY ??
-        sampleTerrainHeight(clamp(ox, box.minX, box.maxX), clamp(oz, box.minZ, box.maxZ)) +
-          box.height;
-      const hitDist = rayVsAabbDist(
+        sampleTerrainHeight(
+          clampFinite(ox, box.minX, box.maxX),
+          clampFinite(oz, box.minZ, box.maxZ),
+        ) + box.height;
+      const hitDist = rayBoxDistance(
         ox,
         oy,
         oz,
@@ -6264,7 +6190,7 @@ export class SludgeSquadSimulation {
     }
 
     if (!this.blastGateOpen) {
-      const closestGateX = clamp(ox, -9, 9);
+      const closestGateX = clampFinite(ox, -9, 9);
       const gx = closestGateX - ox;
       const gz = this.world.blastGateCenter.z - oz;
       const dist = Math.hypot(gx, gz);
@@ -6421,9 +6347,11 @@ export class SludgeSquadSimulation {
       }
       const boxTopY =
         box.topY ??
-        sampleTerrainHeight(clamp(ox, box.minX, box.maxX), clamp(oz, box.minZ, box.maxZ)) +
-          box.height;
-      const dist = rayVsAabbDist(
+        sampleTerrainHeight(
+          clampFinite(ox, box.minX, box.maxX),
+          clampFinite(oz, box.minZ, box.maxZ),
+        ) + box.height;
+      const dist = rayBoxDistance(
         ox,
         oy,
         oz,
@@ -6888,7 +6816,7 @@ export class SludgeSquadSimulation {
     }
 
     if (!this.blastGateOpen) {
-      const closestGateX = clamp(ox, -9, 9);
+      const closestGateX = clampFinite(ox, -9, 9);
       const dx = closestGateX - ox;
       const dz = this.world.blastGateCenter.z - oz;
       const dist = Math.hypot(dx, dz);
@@ -6988,8 +6916,8 @@ export class SludgeSquadSimulation {
         this.drone.remainingSec = dur;
         this.drone.fireCooldownSec = 0.12;
         const bound = this.world.arenaHalfExtent - 1.5;
-        this.drone.x = clamp(this.player.x + fx * 3.5, -bound, bound);
-        this.drone.z = clamp(this.player.z + fz * 3.5, -bound, bound);
+        this.drone.x = clampFinite(this.player.x + fx * 3.5, -bound, bound);
+        this.drone.z = clampFinite(this.player.z + fz * 3.5, -bound, bound);
         this.drone.y = sampleTerrainHeight(this.drone.x, this.drone.z) + 2.1;
         this.drone.yaw = this.player.yaw;
         return;
@@ -7026,8 +6954,8 @@ export class SludgeSquadSimulation {
       this.drone.remainingSec = dur;
       this.drone.fireCooldownSec = 0.15;
       const droneBound = this.world.arenaHalfExtent - 1.5;
-      this.drone.x = clamp(this.player.x + fx * 5.4 - rightX * 2.3, -droneBound, droneBound);
-      this.drone.z = clamp(this.player.z + fz * 5.4 - rightZ * 2.3, -droneBound, droneBound);
+      this.drone.x = clampFinite(this.player.x + fx * 5.4 - rightX * 2.3, -droneBound, droneBound);
+      this.drone.z = clampFinite(this.player.z + fz * 5.4 - rightZ * 2.3, -droneBound, droneBound);
       this.drone.y =
         Math.max(this.player.y, sampleTerrainHeight(this.drone.x, this.drone.z)) + 2.65;
       this.drone.yaw = this.player.yaw;
@@ -7151,13 +7079,18 @@ export class SludgeSquadSimulation {
     // Turret Aim
     const aimDeltaYaw = Number.isFinite(input.aimDeltaYaw) ? input.aimDeltaYaw : 0;
     const aimDeltaPitch = Number.isFinite(input.aimDeltaPitch) ? input.aimDeltaPitch : 0;
-    this.vehicle.turretYaw = wrapAngleRad(this.vehicle.turretYaw + aimDeltaYaw);
-    this.vehicle.turretPitch = clamp(this.vehicle.turretPitch + aimDeltaPitch, -0.52, 0.24, 0);
+    this.vehicle.turretYaw = wrapAngle(this.vehicle.turretYaw + aimDeltaYaw);
+    this.vehicle.turretPitch = clampFinite(
+      this.vehicle.turretPitch + aimDeltaPitch,
+      -0.52,
+      0.24,
+      0,
+    );
 
     const rawMoveY = Number.isFinite(input.moveY) ? input.moveY : 0;
     const rawMoveX = Number.isFinite(input.moveX) ? input.moveX : 0;
-    const throttle = clamp(-rawMoveY, -1, 1, 0);
-    const steer = clamp(rawMoveX, -1, 1, 0);
+    const throttle = clampFinite(-rawMoveY, -1, 1, 0);
+    const steer = clampFinite(rawMoveX, -1, 1, 0);
     this.vehicle.steerAngle += (steer * 0.55 - this.vehicle.steerAngle) * Math.min(1, dt * 10);
 
     // Fuel consumption & limp-home anti-softlock
@@ -7232,8 +7165,8 @@ export class SludgeSquadSimulation {
       (Math.abs(this.vehicle.speed) > 0.25 || Math.abs(throttle) > 0.08)
     ) {
       const yawDelta = steer * turnDir * turnRate * dt;
-      this.vehicle.yaw = wrapAngleRad(this.vehicle.yaw + yawDelta);
-      this.vehicle.turretYaw = wrapAngleRad(this.vehicle.turretYaw + yawDelta);
+      this.vehicle.yaw = wrapAngle(this.vehicle.yaw + yawDelta);
+      this.vehicle.turretYaw = wrapAngle(this.vehicle.turretYaw + yawDelta);
     }
 
     // Steel Winch (methodical non-additive cable pull for mud extraction & Blast Gate ripping!)
@@ -7287,20 +7220,28 @@ export class SludgeSquadSimulation {
     this.vehicle.y = susp.avgY;
 
     const accelVal = (this.vehicle.speed - prevSpeed) / Math.max(0.001, dt);
-    const accelPitch = clamp(-accelVal * 0.008, -0.14, 0.14);
-    const targetPitch = clamp(susp.terrainPitch + accelPitch, -0.45, 0.45);
-    const cornerRoll = clamp(-steer * speedNorm * 0.12, -0.15, 0.15);
-    const targetRoll = clamp(susp.terrainRoll + cornerRoll, -0.38, 0.38);
+    const accelPitch = clampFinite(-accelVal * 0.008, -0.14, 0.14);
+    const targetPitch = clampFinite(susp.terrainPitch + accelPitch, -0.45, 0.45);
+    const cornerRoll = clampFinite(-steer * speedNorm * 0.12, -0.15, 0.15);
+    const targetRoll = clampFinite(susp.terrainRoll + cornerRoll, -0.38, 0.38);
     this.vehicle.pitchTilt += (targetPitch - this.vehicle.pitchTilt) * Math.min(1, dt * 8);
     this.vehicle.rollTilt += (targetRoll - this.vehicle.rollTilt) * Math.min(1, dt * 8);
 
     const throttleEffort = Math.abs(throttle);
     const mudSlip = this.vehicle.inMud
-      ? clamp(mud * (0.45 + throttleEffort * 0.85 + (this.vehicle.winchActive ? 0.45 : 0)), 0, 1)
+      ? clampFinite(
+          mud * (0.45 + throttleEffort * 0.85 + (this.vehicle.winchActive ? 0.45 : 0)),
+          0,
+          1,
+        )
       : 0;
     const accelSlip =
       throttleEffort > 0.35 && Math.abs(this.vehicle.speed) < vSpec.topSpeed * 0.65
-        ? clamp((Math.abs(accelVal) / 18) * 0.65 + Math.abs(steer) * speedNorm * 0.25, 0, 0.85)
+        ? clampFinite(
+            (Math.abs(accelVal) / 18) * 0.65 + Math.abs(steer) * speedNorm * 0.25,
+            0,
+            0.85,
+          )
         : 0;
     const targetSlip = Math.max(mudSlip, accelSlip);
     this.vehicle.wheelSlip += (targetSlip - this.vehicle.wheelSlip) * Math.min(1, dt * 10);
@@ -7309,9 +7250,9 @@ export class SludgeSquadSimulation {
     }
 
     if (this.vehicleCameraMode === "cab") {
-      const lean = wrapAngleRad(this.vehicle.turretYaw - this.vehicle.yaw);
-      this.vehicle.turretYaw = wrapAngleRad(
-        this.vehicle.yaw + clamp(lean, -CAB_MAX_LEAN_YAW_RAD, CAB_MAX_LEAN_YAW_RAD, 0),
+      const lean = wrapAngle(this.vehicle.turretYaw - this.vehicle.yaw);
+      this.vehicle.turretYaw = wrapAngle(
+        this.vehicle.yaw + clampFinite(lean, -CAB_MAX_LEAN_YAW_RAD, CAB_MAX_LEAN_YAW_RAD, 0),
       );
     }
 
@@ -7401,11 +7342,11 @@ export class SludgeSquadSimulation {
 
     const alongX = dirX + nx * into;
     const alongZ = dirZ + nz * into;
-    const turn = wrapAngleRad(Math.atan2(alongX, alongZ) - Math.atan2(dirX, dirZ));
+    const turn = wrapAngle(Math.atan2(alongX, alongZ) - Math.atan2(dirX, dirZ));
     const grip = Math.min(1, Math.abs(v.speed) / 5.5);
     const yawDelta = turn * grip * (1 - Math.exp(-VEHICLE_SCRAPE_ALIGN_RATE * dt));
-    v.yaw = wrapAngleRad(v.yaw + yawDelta);
-    v.turretYaw = wrapAngleRad(v.turretYaw + yawDelta);
+    v.yaw = wrapAngle(v.yaw + yawDelta);
+    v.turretYaw = wrapAngle(v.turretYaw + yawDelta);
   }
 
   private stepVehicleWinch(dt: number, throttle: number): boolean {
@@ -7474,10 +7415,10 @@ export class SludgeSquadSimulation {
     this.vehicle.speed += (pullSpeed - this.vehicle.speed) * Math.min(1, dt * 6);
 
     const targetYaw = Math.atan2(nx, nz);
-    const deltaYaw = wrapAngleRad(targetYaw - this.vehicle.yaw);
+    const deltaYaw = wrapAngle(targetYaw - this.vehicle.yaw);
     const appliedYaw = deltaYaw * Math.min(1, dt * 4.5);
-    this.vehicle.yaw = wrapAngleRad(this.vehicle.yaw + appliedYaw);
-    this.vehicle.turretYaw = wrapAngleRad(this.vehicle.turretYaw + appliedYaw);
+    this.vehicle.yaw = wrapAngle(this.vehicle.yaw + appliedYaw);
+    this.vehicle.turretYaw = wrapAngle(this.vehicle.turretYaw + appliedYaw);
     return true;
   }
 
@@ -7632,9 +7573,11 @@ export class SludgeSquadSimulation {
       }
       const boxTopY =
         box.topY ??
-        sampleTerrainHeight(clamp(cam.x, box.minX, box.maxX), clamp(cam.z, box.minZ, box.maxZ)) +
-          box.height;
-      const dist = rayVsAabbDist(
+        sampleTerrainHeight(
+          clampFinite(cam.x, box.minX, box.maxX),
+          clampFinite(cam.z, box.minZ, box.maxZ),
+        ) + box.height;
+      const dist = rayBoxDistance(
         cam.x,
         cam.y,
         cam.z,
@@ -7753,10 +7696,10 @@ export class SludgeSquadSimulation {
     const horiz = Math.hypot(tx, tz);
     if (horiz > 0.2) {
       this.vehicle.turretAimYaw = Math.atan2(tx, tz);
-      this.vehicle.turretAimPitch = clamp(Math.atan2(-ty, horiz), -0.65, 0.65, 0);
+      this.vehicle.turretAimPitch = clampFinite(Math.atan2(-ty, horiz), -0.65, 0.65, 0);
     } else {
       this.vehicle.turretAimYaw = this.vehicle.turretYaw;
-      this.vehicle.turretAimPitch = clamp(cam.pitch, -0.65, 0.65, 0);
+      this.vehicle.turretAimPitch = clampFinite(cam.pitch, -0.65, 0.65, 0);
     }
   }
 
@@ -7863,7 +7806,7 @@ export class SludgeSquadSimulation {
 
       // Damage closed Blast Gate in cone (skipping blast-gate collider during LOS check)
       if (!this.blastGateOpen) {
-        const closestGateX = clamp(turretX, -9, 9);
+        const closestGateX = clampFinite(turretX, -9, 9);
         const gx = closestGateX - turretX;
         const gz = this.world.blastGateCenter.z - turretZ;
         const dist = Math.hypot(gx, gz);
@@ -7905,7 +7848,7 @@ export class SludgeSquadSimulation {
           this.turretAimScratch.x - turretX,
           this.turretAimScratch.z - turretZ,
         );
-        const groundDist = clamp(aimDist, 5, flameRange * 0.75, 11);
+        const groundDist = clampFinite(aimDist, 5, flameRange * 0.75, 11);
         const fx = patchX ?? turretX + flatFx * groundDist;
         const fz = patchZ ?? turretZ + flatFz * groundDist;
         if (
@@ -7928,7 +7871,7 @@ export class SludgeSquadSimulation {
 
     const spread = vKind === "ambulance" ? 0.018 : 0.012;
     const yaw = this.vehicle.turretAimYaw + (this.nextRandom() - 0.5) * 2 * spread;
-    const pitch = clamp(
+    const pitch = clampFinite(
       this.vehicle.turretAimPitch + (this.nextRandom() - 0.5) * 2 * spread,
       -0.65,
       0.65,
@@ -8299,7 +8242,7 @@ export class SludgeSquadSimulation {
         sampleTerrainHeight(this.drone.x, this.drone.z) +
         2.1 +
         Math.sin(this.visualTimeSec * 4.5) * 0.16;
-      this.drone.yaw = wrapAngleRad(this.drone.yaw + dt * 3.0);
+      this.drone.yaw = wrapAngle(this.drone.yaw + dt * 3.0);
       this.droneRepairBeam.active = false;
     } else {
       // Hover as a forward-left wingman beside player/vehicle so the drone stays cleanly framed
@@ -8313,12 +8256,12 @@ export class SludgeSquadSimulation {
       const targetX = anchorX + Math.cos(orbitAngle) * 1.1;
       const targetZ = anchorZ + Math.sin(orbitAngle) * 1.1;
       const droneBound = this.world.arenaHalfExtent - 1.5;
-      this.drone.x = clamp(
+      this.drone.x = clampFinite(
         this.drone.x + (targetX - this.drone.x) * Math.min(1, dt * 5),
         -droneBound,
         droneBound,
       );
-      this.drone.z = clamp(
+      this.drone.z = clampFinite(
         this.drone.z + (targetZ - this.drone.z) * Math.min(1, dt * 5),
         -droneBound,
         droneBound,
@@ -8327,7 +8270,7 @@ export class SludgeSquadSimulation {
         Math.max(this.player.y, sampleTerrainHeight(this.drone.x, this.drone.z)) +
         2.65 +
         Math.sin(this.visualTimeSec * 3.2) * 0.22;
-      this.drone.yaw = wrapAngleRad(this.drone.yaw + dt * 1.8);
+      this.drone.yaw = wrapAngle(this.drone.yaw + dt * 1.8);
 
       // Repair active vehicle passively while Operator Drone is active
       const repairRate = isOverclock ? 22 : DRONE_REPAIR_PER_SEC;
@@ -8922,9 +8865,9 @@ export class SludgeSquadSimulation {
           const dx = mortarTarget.x - fort.x;
           const dz = mortarTarget.z - fort.z;
           const dist = Math.max(1, Math.hypot(dx, dz));
-          const flightSec = clamp(0.95 + dist * 0.025, 1.1, 2.0);
+          const flightSec = clampFinite(0.95 + dist * 0.025, 1.1, 2.0);
           const targetY = sampleTerrainHeight(mortarTarget.x, mortarTarget.z);
-          const vy = clamp(
+          const vy = clampFinite(
             (targetY - launchY + 0.5 * MORTAR_GRAVITY * flightSec * flightSec) / flightSec,
             6.5,
             20,
@@ -9007,8 +8950,8 @@ export class SludgeSquadSimulation {
     const bound = this.world.arenaHalfExtent - 1.0;
     this.acidPuddles.push({
       id: this.nextEntityId++,
-      x: clamp(x, -bound, bound),
-      z: clamp(z, -bound, bound),
+      x: clampFinite(x, -bound, bound),
+      z: clampFinite(z, -bound, bound),
       radius,
       ttlSec: ACID_PUDDLE_DURATION_SEC,
       maxTtlSec: ACID_PUDDLE_DURATION_SEC,
@@ -9129,8 +9072,8 @@ export class SludgeSquadSimulation {
             if (this.blastGateOpen && box.kind === "blast-gate") {
               continue;
             }
-            const closestX = clamp(p.x, box.minX, box.maxX);
-            const closestZ = clamp(p.z, box.minZ, box.maxZ);
+            const closestX = clampFinite(p.x, box.minX, box.maxX);
+            const closestZ = clampFinite(p.z, box.minZ, box.maxZ);
             const ddx = p.x - closestX;
             const ddz = p.z - closestZ;
             if (ddx * ddx + ddz * ddz >= 0.25 * 0.25) {
@@ -9406,7 +9349,7 @@ export class SludgeSquadSimulation {
       const dz = enemy.z - z;
       const dist = Math.hypot(dx, dz);
       if (dist <= radius + enemy.radius) {
-        const falloff = clamp(1 - (dist / (radius + enemy.radius)) * 0.55, 0.45, 1);
+        const falloff = clampFinite(1 - (dist / (radius + enemy.radius)) * 0.55, 0.45, 1);
         const nx = dist > 0.01 ? dx / dist : 0;
         const nz = dist > 0.01 ? dz / dist : 1;
         if (ignite) {
@@ -9451,7 +9394,7 @@ export class SludgeSquadSimulation {
 
     // Damage Blast Gate (anti-softlock breach via barrels/grenades!)
     if (!this.blastGateOpen) {
-      const gx = clamp(x, -9, 9);
+      const gx = clampFinite(x, -9, 9);
       const gz = this.world.blastGateCenter.z;
       if (Math.hypot(x - gx, z - gz) <= radius + 1.5) {
         this.damageBlastGate(damage * 0.85);
@@ -9503,7 +9446,7 @@ export class SludgeSquadSimulation {
       const selfRadius = radius * 0.72;
       const pDist = Math.hypot(this.player.x - x, this.player.z - z);
       if (pDist <= selfRadius) {
-        const selfDmg = Math.round(clamp(28 * (1 - pDist / selfRadius), 4, 28));
+        const selfDmg = Math.round(clampFinite(28 * (1 - pDist / selfRadius), 4, 28));
         this.damagePlayer(selfDmg, false, x, z);
       }
     }
@@ -9704,7 +9647,7 @@ export class SludgeSquadSimulation {
     const enemyBaseY = sampleTerrainHeight(enemy.x, enemy.z);
     const burstY =
       hitY !== undefined
-        ? clamp(hitY, enemyBaseY + 0.35, enemyBaseY + enemy.height + 0.15)
+        ? clampFinite(hitY, enemyBaseY + 0.35, enemyBaseY + enemy.height + 0.15)
         : enemyBaseY +
           (crit
             ? enemy.kind === "slob-boss"
@@ -9870,7 +9813,7 @@ export class SludgeSquadSimulation {
       );
 
       if (roadkill) {
-        this.vehicle.hoodGoreLevel = clamp(
+        this.vehicle.hoodGoreLevel = clampFinite(
           this.vehicle.hoodGoreLevel + HOOD_GORE_ROADKILL_GAIN,
           0,
           1,
@@ -9924,8 +9867,8 @@ export class SludgeSquadSimulation {
         enemy.staggerSec = Math.max(enemy.staggerSec, staggerDur);
         const fwdDot = Math.sin(enemy.yaw) * sprayX + Math.cos(enemy.yaw) * sprayZ;
         const rightDot = Math.cos(enemy.yaw) * sprayX - Math.sin(enemy.yaw) * sprayZ;
-        enemy.staggerPitch = clamp(fwdDot * 0.42, -0.45, 0.45);
-        enemy.staggerYaw = clamp(rightDot * 0.38, -0.42, 0.42);
+        enemy.staggerPitch = clampFinite(fwdDot * 0.42, -0.45, 0.45);
+        enemy.staggerYaw = clampFinite(rightDot * 0.38, -0.42, 0.42);
       }
 
       const hitIntensity =
@@ -10018,10 +9961,10 @@ export class SludgeSquadSimulation {
       const lookYaw = this.player.inVehicle ? this.vehicle.turretYaw : this.player.yaw;
       const worldYaw = Math.atan2(attackerX - this.player.x, attackerZ - this.player.z);
       this.player.hitIndicator.bearingDeg = Math.round(
-        (wrapAngleRad(worldYaw - lookYaw) * 180) / Math.PI,
+        (wrapAngle(worldYaw - lookYaw) * 180) / Math.PI,
       );
       this.player.hitIndicator.ttlSec = HIT_INDICATOR_DURATION_SEC;
-      this.player.hitIndicator.intensity = clamp(0.45 + finalAmount / 40, 0.5, 1.0);
+      this.player.hitIndicator.intensity = clampFinite(0.45 + finalAmount / 40, 0.5, 1.0);
     }
     this.stats.damageTaken += finalAmount;
     this.emit({
@@ -10068,7 +10011,7 @@ export class SludgeSquadSimulation {
           );
           this.emit({ type: "horde-roar", x: nest.x, z: nest.z });
         } else if (nest.spawnTimerSec <= 1.2) {
-          nest.surgeSec = clamp(1.2 - nest.spawnTimerSec, 0, 1.2);
+          nest.surgeSec = clampFinite(1.2 - nest.spawnTimerSec, 0, 1.2);
         } else {
           nest.surgeSec = 0;
         }
@@ -10141,7 +10084,7 @@ export class SludgeSquadSimulation {
       this.extractionWaveTimerSec = EXTRACTION_WAVE_SEC / op.swarmMult;
       const angle = this.nextRandom() * Math.PI * 2;
       const sx = this.world.extractionCenter.x + Math.cos(angle) * 22;
-      const sz = clamp(this.world.extractionCenter.z + Math.sin(angle) * 22, 46, 86);
+      const sz = clampFinite(this.world.extractionCenter.z + Math.sin(angle) * 22, 46, 86);
       this.spawnHordeAround(
         sx,
         sz,
@@ -10734,7 +10677,7 @@ export class SludgeSquadSimulation {
           enemy.attackCooldownSec = spec.attackCooldownSec;
           enemy.attackAnimSec = ATTACK_ANIM_SEC;
           const invDist = 1 / Math.max(0.01, dist);
-          const elevComp = clamp((this.player.y - enemy.y) * 0.85, -1.5, 3.5);
+          const elevComp = clampFinite((this.player.y - enemy.y) * 0.85, -1.5, 3.5);
           this.spawnProjectile({
             kind: "acid-spit",
             x: enemy.x + dx * invDist * 0.7,
@@ -10760,7 +10703,7 @@ export class SludgeSquadSimulation {
           const flightSec = Math.max(0.2, (dist - 1.4) / speed);
           const targetY = this.player.y + 1.2;
           const launchY = enemy.y + 2.8;
-          const ballisticVy = clamp(
+          const ballisticVy = clampFinite(
             (targetY - launchY + 0.5 * 4.5 * flightSec * flightSec) / flightSec,
             -8,
             6,
@@ -10955,7 +10898,7 @@ export class SludgeSquadSimulation {
     if (enemy.bossAttackKind === "charge-windup") {
       this.bossChargeOriginX = enemy.x;
       this.bossChargeOriginZ = enemy.z;
-      const windupRatio = clamp(1 - enemy.bossAttackTimerSec / BOSS_CHARGE_WINDUP_SEC, 0, 1);
+      const windupRatio = clampFinite(1 - enemy.bossAttackTimerSec / BOSS_CHARGE_WINDUP_SEC, 0, 1);
       this.bossChargeLane.active = true;
       this.bossChargeLane.originX = this.bossChargeOriginX;
       this.bossChargeLane.originZ = this.bossChargeOriginZ;
@@ -10967,7 +10910,7 @@ export class SludgeSquadSimulation {
       return;
     }
     if (enemy.bossAttackKind === "charge-rush") {
-      const rushRatio = clamp(1 - enemy.bossAttackTimerSec / BOSS_CHARGE_RUSH_SEC, 0, 1);
+      const rushRatio = clampFinite(1 - enemy.bossAttackTimerSec / BOSS_CHARGE_RUSH_SEC, 0, 1);
       this.bossChargeLane.active = true;
       this.bossChargeLane.originX = this.bossChargeOriginX;
       this.bossChargeLane.originZ = this.bossChargeOriginZ;
@@ -11055,9 +10998,9 @@ export class SludgeSquadSimulation {
       : this.player.z;
     const tdx = leadX - enemy.x;
     const tdz = leadZ - enemy.z;
-    const targetDist = clamp(Math.hypot(tdx, tdz), 7.5, 38.0);
+    const targetDist = clampFinite(Math.hypot(tdx, tdz), 7.5, 38.0);
     const baseYaw = targetDist > 0.01 ? Math.atan2(tdx, tdz) : enemy.yaw;
-    const flightSec = clamp(1.22 + targetDist * 0.026, 1.55, 2.15);
+    const flightSec = clampFinite(1.22 + targetDist * 0.026, 1.55, 2.15);
     const bound = this.world.arenaHalfExtent - 1.5;
 
     for (let k = -1; k <= 1; k += 1) {
@@ -11067,8 +11010,8 @@ export class SludgeSquadSimulation {
       const launchX = enemy.x + dirX * 1.3;
       const launchZ = enemy.z + dirZ * 1.3;
       const aimDist = targetDist * (k === 0 ? 1.0 : 0.96);
-      const aimX = clamp(enemy.x + dirX * aimDist, -bound, bound);
-      const aimZ = clamp(enemy.z + dirZ * aimDist, -bound, bound);
+      const aimX = clampFinite(enemy.x + dirX * aimDist, -bound, bound);
+      const aimZ = clampFinite(enemy.z + dirZ * aimDist, -bound, bound);
       const aimY = sampleTerrainHeight(aimX, aimZ);
       const deltaX = aimX - launchX;
       const deltaZ = aimZ - launchZ;
@@ -11076,7 +11019,7 @@ export class SludgeSquadSimulation {
       const horizSpeed = clampedHorizDist / flightSec;
       const vx = clampedHorizDist > 1e-4 ? (deltaX / clampedHorizDist) * horizSpeed : 0;
       const vz = clampedHorizDist > 1e-4 ? (deltaZ / clampedHorizDist) * horizSpeed : 0;
-      const vy = clamp(
+      const vy = clampFinite(
         (aimY - launchY + 0.5 * BOSS_ARTILLERY_GRAVITY * flightSec * flightSec) / flightSec,
         4.5,
         16.0,
@@ -11284,8 +11227,8 @@ export class SludgeSquadSimulation {
     const relZ = boss.z - v.z;
     const localX = relX * cos - relZ * sin;
     const localZ = relX * sin + relZ * cos;
-    const outX = localX - clamp(localX, -VEHICLE_OBB_HALF_W, VEHICLE_OBB_HALF_W);
-    const outZ = localZ - clamp(localZ, -VEHICLE_OBB_HALF_L, VEHICLE_OBB_HALF_L);
+    const outX = localX - clampFinite(localX, -VEHICLE_OBB_HALF_W, VEHICLE_OBB_HALF_W);
+    const outZ = localZ - clampFinite(localZ, -VEHICLE_OBB_HALF_L, VEHICLE_OBB_HALF_L);
     const dist = Math.hypot(outX, outZ);
     if (dist > 0.01) {
       dir.x = -(outX * cos + outZ * sin) / dist;
@@ -11443,7 +11386,7 @@ export class SludgeSquadSimulation {
     const scaledHp = Math.round(spec.hp * hpMult);
     const resolved = this.resolveDynamicCollisions(rawX, rawZ, spec.radius, true, true, true);
     const safeDur = Number.isFinite(emergeDurationSec) ? Math.max(0, emergeDurationSec) : 0;
-    const safeProgress = Number.isFinite(initialProgress) ? clamp(initialProgress, 0, 1) : 0;
+    const safeProgress = Number.isFinite(initialProgress) ? clampFinite(initialProgress, 0, 1) : 0;
     const emergeSec = safeDur > 0 ? safeDur * (1 - safeProgress) : 0;
     const id = this.nextEntityId++;
     const enemy: EnemySimState = {
@@ -11706,7 +11649,7 @@ export class SludgeSquadSimulation {
       dirX,
       dirY,
       dirZ,
-      intensity: clamp(intensity, 0.25, 2),
+      intensity: clampFinite(intensity, 0.25, 2),
       kind,
       ttlSec: maxTtlSec,
       maxTtlSec,
@@ -11722,10 +11665,10 @@ export class SludgeSquadSimulation {
     const yaw = (id * 2.399963229728653) % (Math.PI * 2);
     this.bloodDecals.push({
       id,
-      x: clamp(x, -bound, bound),
-      z: clamp(z, -bound, bound),
+      x: clampFinite(x, -bound, bound),
+      z: clampFinite(z, -bound, bound),
       yaw,
-      radius: clamp(radius, 0.45, 1.85),
+      radius: clampFinite(radius, 0.45, 1.85),
       kind,
       ageSec: 0,
       maxAgeSec: BLOOD_DECAL_MAX_AGE_SEC,
@@ -11744,10 +11687,10 @@ export class SludgeSquadSimulation {
     const bound = this.world.arenaHalfExtent - 1.0;
     this.sludgeEruptions.push({
       id: this.nextEntityId++,
-      x: clamp(x, -bound, bound),
-      z: clamp(z, -bound, bound),
-      radius: clamp(radius, 0.9, 4.0, 1.5),
-      ttlSec: clamp(ttlSec, 0.4, SLUDGE_ERUPTION_TTL_SEC, SLUDGE_ERUPTION_TTL_SEC),
+      x: clampFinite(x, -bound, bound),
+      z: clampFinite(z, -bound, bound),
+      radius: clampFinite(radius, 0.9, 4.0, 1.5),
+      ttlSec: clampFinite(ttlSec, 0.4, SLUDGE_ERUPTION_TTL_SEC, SLUDGE_ERUPTION_TTL_SEC),
       maxTtlSec: SLUDGE_ERUPTION_TTL_SEC,
     });
   }
@@ -11800,7 +11743,7 @@ export class SludgeSquadSimulation {
     if (this.mode !== "playing" || intensityBoost <= 0) {
       return;
     }
-    this.player.screenBloodIntensity = clamp(
+    this.player.screenBloodIntensity = clampFinite(
       this.player.screenBloodIntensity + intensityBoost,
       0,
       1,
@@ -11918,7 +11861,7 @@ export class SludgeSquadSimulation {
     const distanceM = Math.round(Math.hypot(dx, dz));
     const lookYaw = this.player.inVehicle ? this.vehicle.turretYaw : this.player.yaw;
     const targetYaw = Math.atan2(dx, dz);
-    const bearingDeg = Math.round((wrapAngleRad(targetYaw - lookYaw) * 180) / Math.PI);
+    const bearingDeg = Math.round((wrapAngle(targetYaw - lookYaw) * 180) / Math.PI);
 
     this.objectiveScratch.title = title;
     this.objectiveScratch.detail = detail;
@@ -11954,9 +11897,9 @@ export class SludgeSquadSimulation {
     const targetYaw = Math.atan2(dx, dz);
     this.grenadeHazardScratch.distanceM = Math.max(0, Math.round(dist * 10) / 10);
     this.grenadeHazardScratch.bearingDeg = Math.round(
-      (wrapAngleRad(targetYaw - lookYaw) * 180) / Math.PI,
+      (wrapAngle(targetYaw - lookYaw) * 180) / Math.PI,
     );
-    this.grenadeHazardScratch.fuseRatio = clamp(1 - nearest.ttlSec / GRENADE_FUSE_SEC, 0, 1);
+    this.grenadeHazardScratch.fuseRatio = clampFinite(1 - nearest.ttlSec / GRENADE_FUSE_SEC, 0, 1);
     return this.grenadeHazardScratch;
   }
 
@@ -12798,7 +12741,7 @@ export class SludgeSquadSimulation {
         if (remDist <= 2.4) {
           mate.revivingTarget = "player";
           mate.yaw = Math.atan2(this.player.x - mate.x, this.player.z - mate.z);
-          this.player.reviveProgress = clamp(
+          this.player.reviveProgress = clampFinite(
             this.player.reviveProgress + dt / BOT_REVIVE_TIME_SEC,
             0,
             1,
@@ -12855,7 +12798,7 @@ export class SludgeSquadSimulation {
         if (remDist <= 2.4) {
           mate.revivingTarget = downedPeer.index;
           mate.yaw = Math.atan2(downedPeer.x - mate.x, downedPeer.z - mate.z);
-          downedPeer.reviveProgress = clamp(
+          downedPeer.reviveProgress = clampFinite(
             downedPeer.reviveProgress + dt / BOT_REVIVE_TIME_SEC,
             0,
             1,

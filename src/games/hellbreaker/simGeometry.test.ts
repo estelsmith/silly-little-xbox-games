@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { clamp, finiteOrZero, lookDirection } from "../../shared/gameMath.ts";
 import {
   ARENA_OBSTACLES,
   PLAYER_RADIUS,
@@ -13,13 +14,10 @@ import {
   ZONE_GATE_2_Z,
 } from "./constants.ts";
 import {
-  clamp,
   computeStereoPan,
   findDestructibleBarricadeHit,
   findMantleTarget,
-  finiteOrZero,
   getBaseFloorY,
-  getLookDirection,
   getSiegeZoneAtZ,
   getSupportFloorY,
   getZoneAtZ,
@@ -59,12 +57,12 @@ describe("simGeometry math helpers", () => {
   });
 
   it("computes unit look directions from yaw and pitch", () => {
-    const north = getLookDirection(Math.PI, 0);
+    const north = lookDirection(Math.PI, 0);
     expect(north.x).toBeCloseTo(0, 6);
     expect(north.y).toBeCloseTo(0, 6);
     expect(north.z).toBeCloseTo(-1, 6);
 
-    const eastDown = getLookDirection(Math.PI / 2, Math.PI / 4);
+    const eastDown = lookDirection(Math.PI / 2, Math.PI / 4);
     expect(eastDown.x).toBeCloseTo(Math.SQRT1_2, 6);
     expect(eastDown.y).toBeCloseTo(-Math.SQRT1_2, 6);
     expect(eastDown.z).toBeCloseTo(0, 6);

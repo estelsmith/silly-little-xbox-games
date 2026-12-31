@@ -8,6 +8,8 @@ import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
+import { canPaintTextures } from "../../shared/babylonSceneUtils.ts";
+import { clampFinite } from "../../shared/gameMath.ts";
 import { includeMeshInGlow } from "./environmentIbl.ts";
 
 const FLASH_TEX_SIZE = 128;
@@ -72,27 +74,6 @@ interface SharedFlashTextures {
 }
 
 const sceneFlashTextureCache = new WeakMap<Scene, SharedFlashTextures>();
-
-function clampFinite(value: number, min: number, max: number, fallback: number): number {
-  if (!Number.isFinite(value)) {
-    return fallback;
-  }
-  return value < min ? min : value > max ? max : value;
-}
-
-function canCreateFlashTexture(scene: Scene): boolean {
-  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
-    return false;
-  }
-  try {
-    const probe = document.createElement("canvas");
-    probe.width = 4;
-    probe.height = 4;
-    return probe.getContext("2d") !== null;
-  } catch {
-    return false;
-  }
-}
 
 function excludeMeshFromGlowLayers(scene: Scene, mesh: Mesh): void {
   const layers = scene.effectLayers;
@@ -365,7 +346,7 @@ function createSparkStreakTexture(scene: Scene): DynamicTexture {
 }
 
 function acquireSharedFlashTextures(scene: Scene): SharedFlashTextures | null {
-  if (!canCreateFlashTexture(scene)) {
+  if (!canPaintTextures(scene)) {
     return null;
   }
   const existing = sceneFlashTextureCache.get(scene);

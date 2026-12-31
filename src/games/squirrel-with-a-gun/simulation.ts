@@ -1,4 +1,6 @@
+import { clamp, nextLcgState, randomFromLcg, wrapAngle } from "../../shared/gameMath.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
+import { rayBoxDistance } from "../../shared/rayMath.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import {
   ACORN_PICKUP_RADIUS,
@@ -530,21 +532,13 @@ const TANK_TREAD_OFFSETS: readonly {
   { id: "TreadBR", localX: 1.32, localY: 0.48, localZ: -1.42 },
 ];
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function wrapAngle(a: number): number {
-  let out = a;
-  while (out > Math.PI) out -= Math.PI * 2;
-  while (out < -Math.PI) out += Math.PI * 2;
-  return out;
-}
-
 function lerpAngle(current: number, target: number, alpha: number): number {
   const diff = wrapAngle(target - current);
   return wrapAngle(current + diff * alpha);
 }
+
+/** Direction components below this count as parallel to a box's faces. */
+const RAY_PARALLEL_EPSILON = 1e-6;
 
 interface AabbBounds {
   readonly minX: number;
@@ -553,75 +547,6 @@ interface AabbBounds {
   readonly maxY: number;
   readonly minZ: number;
   readonly maxZ: number;
-}
-
-function rayIntersectAabb(
-  ox: number,
-  oy: number,
-  oz: number,
-  dx: number,
-  dy: number,
-  dz: number,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
-  minZ: number,
-  maxZ: number,
-  maxDist: number,
-): number | null {
-  let tMin = 0;
-  let tMax = maxDist;
-
-  if (Math.abs(dx) < 1e-6) {
-    if (ox < minX || ox > maxX) return null;
-  } else {
-    const inv = 1 / dx;
-    let t1 = (minX - ox) * inv;
-    let t2 = (maxX - ox) * inv;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if (tMin > tMax) return null;
-  }
-
-  if (Math.abs(dy) < 1e-6) {
-    if (oy < minY || oy > maxY) return null;
-  } else {
-    const inv = 1 / dy;
-    let t1 = (minY - oy) * inv;
-    let t2 = (maxY - oy) * inv;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if (tMin > tMax) return null;
-  }
-
-  if (Math.abs(dz) < 1e-6) {
-    if (oz < minZ || oz > maxZ) return null;
-  } else {
-    const inv = 1 / dz;
-    let t1 = (minZ - oz) * inv;
-    let t2 = (maxZ - oz) * inv;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if (tMin > tMax) return null;
-  }
-
-  return tMin >= 0 && tMin <= maxDist ? tMin : null;
 }
 
 function getShootTargetBounds(target: ShootTargetSpec): AabbBounds {
@@ -890,7 +815,7 @@ export function raycastWorldSolids(
   let bestT: number | null = null;
   let limit = maxDist;
   for (const s of solids) {
-    const t = rayIntersectAabb(
+    const t = rayBoxDistance(
       ox,
       oy,
       oz,
@@ -904,6 +829,7 @@ export function raycastWorldSolids(
       s.minZ,
       s.maxZ,
       limit,
+      RAY_PARALLEL_EPSILON,
     );
     if (t !== null && t < limit) {
       limit = t;
@@ -1051,8 +977,8 @@ export class SquirrelSimulation {
   }
 
   private nextRand(): number {
-    this.rngSeed = (Math.imul(this.rngSeed, 1664525) + 1013904223) | 0;
-    return (this.rngSeed >>> 0) / 4294967296;
+    this.rngSeed = nextLcgState(this.rngSeed);
+    return randomFromLcg(this.rngSeed);
   }
 
   setLevel(levelId: LevelId, startInMenu = false): boolean {
@@ -2498,7 +2424,7 @@ export class SquirrelSimulation {
     let bestT: number | null = null;
     let limit = maxDist;
     for (const mp of this.movingPlatforms) {
-      const t = rayIntersectAabb(
+      const t = rayBoxDistance(
         ox,
         oy,
         oz,
@@ -2512,6 +2438,7 @@ export class SquirrelSimulation {
         mp.minZ,
         mp.maxZ,
         limit,
+        RAY_PARALLEL_EPSILON,
       );
       if (t !== null && t < limit) {
         limit = t;
@@ -2545,7 +2472,7 @@ export class SquirrelSimulation {
     const loz = relOx * fwdX + relOz * fwdZ;
     const ldx = dx * rightX + dz * rightZ;
     const ldz = dx * fwdX + dz * fwdZ;
-    return rayIntersectAabb(
+    return rayBoxDistance(
       lox,
       loy,
       loz,
@@ -2559,6 +2486,7 @@ export class SquirrelSimulation {
       -spec.hullLength * 0.5,
       spec.hullLength * 0.5,
       maxDist,
+      RAY_PARALLEL_EPSILON,
     );
   }
 
@@ -2624,7 +2552,7 @@ export class SquirrelSimulation {
       }
       if (tank.state !== "defeated") {
         if (tank.state === "stunned_hatch_open") {
-          const tHatch = rayIntersectAabb(
+          const tHatch = rayBoxDistance(
             rx,
             ry,
             rz,
@@ -2638,6 +2566,7 @@ export class SquirrelSimulation {
             tank.z - 1.15,
             tank.z + 1.15,
             bestT,
+            RAY_PARALLEL_EPSILON,
           );
           if (tHatch !== null && tHatch < bestT) {
             bestT = tHatch;
@@ -2646,7 +2575,7 @@ export class SquirrelSimulation {
           for (const tread of tank.treads) {
             if (tread.destroyed) continue;
             const wp = getTankTreadWorldPos(tank, tread);
-            const tTread = rayIntersectAabb(
+            const tTread = rayBoxDistance(
               rx,
               ry,
               rz,
@@ -2660,6 +2589,7 @@ export class SquirrelSimulation {
               wp.z - 0.68,
               wp.z + 0.68,
               bestT,
+              RAY_PARALLEL_EPSILON,
             );
             if (tTread !== null && tTread < bestT) {
               bestT = tTread;
@@ -2672,7 +2602,7 @@ export class SquirrelSimulation {
     // Shootable target panels
     for (const target of this.shootTargets) {
       const b = getShootTargetBounds(target);
-      const t = rayIntersectAabb(
+      const t = rayBoxDistance(
         rx,
         ry,
         rz,
@@ -2686,6 +2616,7 @@ export class SquirrelSimulation {
         b.minZ,
         b.maxZ,
         bestT,
+        RAY_PARALLEL_EPSILON,
       );
       if (t !== null && t < bestT) {
         bestT = t;
@@ -2695,7 +2626,7 @@ export class SquirrelSimulation {
     // Propane tanks
     for (const tank of this.propaneTanks) {
       if (tank.exploded) continue;
-      const t = rayIntersectAabb(
+      const t = rayBoxDistance(
         rx,
         ry,
         rz,
@@ -2709,6 +2640,7 @@ export class SquirrelSimulation {
         tank.z - 0.42,
         tank.z + 0.42,
         bestT,
+        RAY_PARALLEL_EPSILON,
       );
       if (t !== null && t < bestT) {
         bestT = t;
@@ -2717,7 +2649,7 @@ export class SquirrelSimulation {
 
     // Trash bins
     for (const bin of this.trashBins) {
-      const t = rayIntersectAabb(
+      const t = rayBoxDistance(
         rx,
         ry,
         rz,
@@ -2731,6 +2663,7 @@ export class SquirrelSimulation {
         bin.z - 0.48,
         bin.z + 0.48,
         bestT,
+        RAY_PARALLEL_EPSILON,
       );
       if (t !== null && t < bestT) {
         bestT = t;
@@ -2740,7 +2673,7 @@ export class SquirrelSimulation {
     // Men-in-Black Agents
     for (const agent of this.agents) {
       if (agent.state === "defeated" || agent.state === "ragdoll_launched") continue;
-      const t = rayIntersectAabb(
+      const t = rayBoxDistance(
         rx,
         ry,
         rz,
@@ -2754,6 +2687,7 @@ export class SquirrelSimulation {
         agent.z - AGENT_RADIUS,
         agent.z + AGENT_RADIUS,
         bestT,
+        RAY_PARALLEL_EPSILON,
       );
       if (t !== null && t < bestT) {
         bestT = t;
@@ -2855,7 +2789,7 @@ export class SquirrelSimulation {
 
     // World solids
     for (const s of this.level.solids) {
-      const t = rayIntersectAabb(
+      const t = rayBoxDistance(
         ox,
         oy,
         oz,
@@ -2869,6 +2803,7 @@ export class SquirrelSimulation {
         s.minZ,
         s.maxZ,
         bestT,
+        RAY_PARALLEL_EPSILON,
       );
       if (t !== null && t < bestT) {
         bestT = t;
@@ -2899,7 +2834,7 @@ export class SquirrelSimulation {
       if (tank.state !== "defeated") {
         if (tank.state === "stunned_hatch_open") {
           const hatchMaxT = Math.min(worldBestT, hullT !== null ? hullT + 0.35 : worldBestT);
-          const tHatch = rayIntersectAabb(
+          const tHatch = rayBoxDistance(
             ox,
             oy,
             oz,
@@ -2913,6 +2848,7 @@ export class SquirrelSimulation {
             tank.z - 1.15,
             tank.z + 1.15,
             hatchMaxT,
+            RAY_PARALLEL_EPSILON,
           );
           if (tHatch !== null && tHatch <= hatchMaxT) {
             bestT = Math.min(bestT, tHatch);
@@ -2925,7 +2861,7 @@ export class SquirrelSimulation {
           for (const tread of tank.treads) {
             if (tread.destroyed) continue;
             const wp = getTankTreadWorldPos(tank, tread);
-            const tTread = rayIntersectAabb(
+            const tTread = rayBoxDistance(
               ox,
               oy,
               oz,
@@ -2939,6 +2875,7 @@ export class SquirrelSimulation {
               wp.z - 0.68,
               wp.z + 0.68,
               bestTreadT,
+              RAY_PARALLEL_EPSILON,
             );
             if (tTread !== null && tTread < bestTreadT) {
               bestTreadT = tTread;
@@ -2955,7 +2892,7 @@ export class SquirrelSimulation {
     // Shootable target panels
     for (const target of this.shootTargets) {
       const b = getShootTargetBounds(target);
-      const t = rayIntersectAabb(
+      const t = rayBoxDistance(
         ox,
         oy,
         oz,
@@ -2969,6 +2906,7 @@ export class SquirrelSimulation {
         b.minZ,
         b.maxZ,
         bestT,
+        RAY_PARALLEL_EPSILON,
       );
       if (t !== null && t < bestT) {
         bestT = t;
@@ -2981,7 +2919,7 @@ export class SquirrelSimulation {
     // Propane tanks
     for (const tank of this.propaneTanks) {
       if (tank.exploded) continue;
-      const t = rayIntersectAabb(
+      const t = rayBoxDistance(
         ox,
         oy,
         oz,
@@ -2995,6 +2933,7 @@ export class SquirrelSimulation {
         tank.z - 0.42,
         tank.z + 0.42,
         bestT,
+        RAY_PARALLEL_EPSILON,
       );
       if (t !== null && t < bestT) {
         bestT = t;
@@ -3006,7 +2945,7 @@ export class SquirrelSimulation {
 
     // Trash bins
     for (const bin of this.trashBins) {
-      const t = rayIntersectAabb(
+      const t = rayBoxDistance(
         ox,
         oy,
         oz,
@@ -3020,6 +2959,7 @@ export class SquirrelSimulation {
         bin.z - 0.48,
         bin.z + 0.48,
         bestT,
+        RAY_PARALLEL_EPSILON,
       );
       if (t !== null && t < bestT) {
         bestT = t;
@@ -3032,7 +2972,7 @@ export class SquirrelSimulation {
     // Men-in-Black Agents
     for (const agent of this.agents) {
       if (agent.state === "defeated" || agent.state === "ragdoll_launched") continue;
-      const t = rayIntersectAabb(
+      const t = rayBoxDistance(
         ox,
         oy,
         oz,
@@ -3046,6 +2986,7 @@ export class SquirrelSimulation {
         agent.z - AGENT_RADIUS,
         agent.z + AGENT_RADIUS,
         bestT,
+        RAY_PARALLEL_EPSILON,
       );
       if (t !== null && t < bestT) {
         bestT = t;
@@ -4645,7 +4586,7 @@ export class SquirrelSimulation {
               bestT = hullT;
               hit = true;
             }
-            const tTurretHatch = rayIntersectAabb(
+            const tTurretHatch = rayBoxDistance(
               prevX,
               prevY,
               prevZ,
@@ -4659,6 +4600,7 @@ export class SquirrelSimulation {
               tank.z - (1.15 + pad),
               tank.z + (1.15 + pad),
               bestT,
+              RAY_PARALLEL_EPSILON,
             );
             if (tTurretHatch !== null && tTurretHatch <= bestT) {
               bestT = tTurretHatch;
@@ -4668,7 +4610,7 @@ export class SquirrelSimulation {
               for (const tread of tank.treads) {
                 if (tread.destroyed) continue;
                 const wp = getTankTreadWorldPos(tank, tread);
-                const tTread = rayIntersectAabb(
+                const tTread = rayBoxDistance(
                   prevX,
                   prevY,
                   prevZ,
@@ -4682,6 +4624,7 @@ export class SquirrelSimulation {
                   wp.z - (0.68 + pad),
                   wp.z + (0.68 + pad),
                   bestT,
+                  RAY_PARALLEL_EPSILON,
                 );
                 if (tTread !== null && tTread <= bestT) {
                   bestT = tTread;
@@ -4692,7 +4635,7 @@ export class SquirrelSimulation {
           }
           for (const target of this.shootTargets) {
             const b = getShootTargetBounds(target);
-            const t = rayIntersectAabb(
+            const t = rayBoxDistance(
               prevX,
               prevY,
               prevZ,
@@ -4706,6 +4649,7 @@ export class SquirrelSimulation {
               b.minZ - pad,
               b.maxZ + pad,
               bestT,
+              RAY_PARALLEL_EPSILON,
             );
             if (t !== null && t <= bestT) {
               bestT = t;
@@ -4715,7 +4659,7 @@ export class SquirrelSimulation {
           for (const a of this.agents) {
             if (a.state === "defeated" || a.state === "ragdoll_launched") continue;
             const r = AGENT_RADIUS + 0.35;
-            const t = rayIntersectAabb(
+            const t = rayBoxDistance(
               prevX,
               prevY,
               prevZ,
@@ -4729,6 +4673,7 @@ export class SquirrelSimulation {
               a.z - r,
               a.z + r,
               bestT,
+              RAY_PARALLEL_EPSILON,
             );
             if (t !== null && t <= bestT) {
               bestT = t;
@@ -4737,7 +4682,7 @@ export class SquirrelSimulation {
           }
           for (const tank of this.propaneTanks) {
             if (tank.exploded) continue;
-            const t = rayIntersectAabb(
+            const t = rayBoxDistance(
               prevX,
               prevY,
               prevZ,
@@ -4751,6 +4696,7 @@ export class SquirrelSimulation {
               tank.z - (0.42 + pad),
               tank.z + (0.42 + pad),
               bestT,
+              RAY_PARALLEL_EPSILON,
             );
             if (t !== null && t <= bestT) {
               bestT = t;
@@ -4758,7 +4704,7 @@ export class SquirrelSimulation {
             }
           }
           for (const bin of this.trashBins) {
-            const t = rayIntersectAabb(
+            const t = rayBoxDistance(
               prevX,
               prevY,
               prevZ,
@@ -4772,6 +4718,7 @@ export class SquirrelSimulation {
               bin.z - (0.48 + pad),
               bin.z + (0.48 + pad),
               bestT,
+              RAY_PARALLEL_EPSILON,
             );
             if (t !== null && t <= bestT) {
               bestT = t;
@@ -4797,7 +4744,7 @@ export class SquirrelSimulation {
       } else if (proj.kind === "tank-shell") {
         if (segLen > 1e-6) {
           const r = PLAYER_RADIUS + 0.45;
-          const t = rayIntersectAabb(
+          const t = rayBoxDistance(
             prevX,
             prevY,
             prevZ,
@@ -4811,6 +4758,7 @@ export class SquirrelSimulation {
             p.z - r,
             p.z + r,
             bestT,
+            RAY_PARALLEL_EPSILON,
           );
           if (t !== null && t <= bestT) {
             bestT = t;
@@ -4850,7 +4798,7 @@ export class SquirrelSimulation {
             }
           }
           const r = PLAYER_RADIUS + 0.24;
-          const t = rayIntersectAabb(
+          const t = rayBoxDistance(
             prevX,
             prevY,
             prevZ,
@@ -4864,6 +4812,7 @@ export class SquirrelSimulation {
             p.z - r,
             p.z + r,
             bestT,
+            RAY_PARALLEL_EPSILON,
           );
           if (t !== null && t <= bestT) {
             bestT = t;

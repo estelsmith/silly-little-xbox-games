@@ -1,4 +1,5 @@
 import type { Canvas } from "excalibur";
+import { createSeededRandom } from "../../shared/gameMath.ts";
 import { createCrispCanvas } from "../../shared/ui.ts";
 import {
   BREACH_CHAR_SPOTS,
@@ -437,16 +438,6 @@ const BOSS_GOTHIC_PALETTE: BiomePalette = {
 
 export function getBiomePalette(chamber: ChamberNumber): BiomePalette {
   return BIOME_PALETTES[chamber];
-}
-
-function createSeededRng(seed: number): () => number {
-  let s = seed | 0;
-  return () => {
-    s = (s + 0x6d2b79f5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 function hash2i(x: number, y: number, seed: number): number {
@@ -977,7 +968,7 @@ function buildStandardStoneStamp(
   }
   const { ctx, canvas } = surf;
   const tones = getStoneTones(key);
-  const rng = createSeededRng(
+  const rng = createSeededRandom(
     (typeof key === "number"
       ? key * 9187
       : key === "breach"
@@ -1250,7 +1241,7 @@ function buildQuadCobbleStamp(key: BiomeStampKey, variantIndex: number): HTMLCan
   }
   const { ctx, canvas } = surf;
   const tones = getStoneTones(key);
-  const rng = createSeededRng(
+  const rng = createSeededRandom(
     (typeof key === "number" ? key * 6131 : 22991) ^ (variantIndex * 4219) ^ 0x9931,
   );
 
@@ -1291,7 +1282,7 @@ function buildWoodPlankStamp(variantIndex: number, isMine: boolean): HTMLCanvasE
     return {} as HTMLCanvasElement;
   }
   const { ctx, canvas } = surf;
-  const rng = createSeededRng((isMine ? 0x3310 : 0x5520) ^ (variantIndex * 3571));
+  const rng = createSeededRandom((isMine ? 0x3310 : 0x5520) ^ (variantIndex * 3571));
 
   // Hand-pixeled warm chestnut/mahogany floorboards with rich tonal variation & occasional wood knots (ref-04, ref-11!)
   const seam = isMine ? "#150B06" : "#1B0E07";
@@ -1429,7 +1420,7 @@ function buildMineCoalStamp(variantIndex: number): HTMLCanvasElement {
     return {} as HTMLCanvasElement;
   }
   const { ctx, canvas } = surf;
-  const rng = createSeededRng(0x3a90 ^ (variantIndex * 5233));
+  const rng = createSeededRandom(0x3a90 ^ (variantIndex * 5233));
 
   // Alternate between riveted dark industrial steel deck plates & dark coal-stone tiles (ref-11!)
   if (variantIndex === 0 || variantIndex === 2) {
@@ -2437,7 +2428,7 @@ function drawPixelHollowIcePatches(
     const y0 = Math.round(box.y * scale);
     const cols = Math.max(6, Math.round(box.w * scale));
     const rows = Math.max(6, Math.round(box.h * scale));
-    const rng = createSeededRng(
+    const rng = createSeededRandom(
       (Math.floor(box.x) * 73856093) ^ (Math.floor(box.y) * 19349663) ^ 0x4c17,
     );
 
@@ -5485,7 +5476,7 @@ function drawPixelPillarWithDamage(
   // Bullet-chipped pillar damage craters, pixel cracks & floor masonry rubble (ref-05!)
   if (damageTier > 0) {
     const clampedTier = Math.min(3, Math.floor(damageTier));
-    const chipRng = createSeededRng((pillar.col * 73856093) ^ (pillar.row * 19349663) ^ 0x51a7);
+    const chipRng = createSeededRandom((pillar.col * 73856093) ^ (pillar.row * 19349663) ^ 0x51a7);
     const craterCount = clampedTier * 3;
 
     for (let i = 0; i < craterCount; i += 1) {
@@ -6251,7 +6242,7 @@ function drawPixelSnappedFloorMicroCracks(
   }
   const tile = desc.tileSize;
   const texel = tile / TEXELS_PER_TILE;
-  const crackRng = createSeededRng(desc.seed ^ 0x4f1bbcdc);
+  const crackRng = createSeededRandom(desc.seed ^ 0x4f1bbcdc);
   const minX = tile * 1.5;
   const maxX = (desc.cols - 1.5) * tile;
   const minY = tile * 2.0;
@@ -6299,7 +6290,7 @@ export function drawNonRectRoomShell(
   const pixelW = desc.cols * TEXELS_PER_TILE;
   const pixelH = desc.rows * TEXELS_PER_TILE;
   const scale = TEXELS_PER_TILE / tile;
-  const rng = createSeededRng(desc.seed);
+  const rng = createSeededRandom(desc.seed);
   const glows: SoftGlow[] = [];
 
   const surface = acquireScratchBuffer(pixelW, pixelH);
@@ -6893,7 +6884,7 @@ export function drawWalkableBreachBackdrop(
   const pixelW = cols * TEXELS_PER_TILE;
   const pixelH = rows * TEXELS_PER_TILE;
   const scale = TEXELS_PER_TILE / tile;
-  const rng = createSeededRng(0xbeac01);
+  const rng = createSeededRandom(0xbeac01);
   const cx = Math.round(pixelW * 0.5);
   const glows: SoftGlow[] = [];
 

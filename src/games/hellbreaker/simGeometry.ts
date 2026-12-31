@@ -1,3 +1,5 @@
+import { clamp } from "../../shared/gameMath.ts";
+import { rayBoxDistance } from "../../shared/rayMath.ts";
 import {
   ARENA_OBSTACLES,
   MANTLE_MAX_HEIGHT,
@@ -35,14 +37,6 @@ export interface ZoneGateState {
   readonly gate2Open: boolean;
 }
 
-export function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-export function finiteOrZero(v: number): number {
-  return Number.isFinite(v) ? v : 0;
-}
-
 export function normalizeAngle(rad: number): number {
   if (!Number.isFinite(rad)) {
     return 0;
@@ -54,15 +48,6 @@ export function normalizeAngle(rad: number): number {
     a += TWO_PI;
   }
   return a === 0 ? 0 : a;
-}
-
-export function getLookDirection(yaw: number, pitch: number): Vec3 {
-  const cosPitch = Math.cos(pitch);
-  return {
-    x: Math.sin(yaw) * cosPitch,
-    y: -Math.sin(pitch),
-    z: Math.cos(yaw) * cosPitch,
-  };
 }
 
 export function getBaseFloorY(z: number): number {
@@ -365,75 +350,6 @@ export function pointHitsObstacle(
   return false;
 }
 
-function raycastAabb(
-  ox: number,
-  oy: number,
-  oz: number,
-  dx: number,
-  dy: number,
-  dz: number,
-  minX: number,
-  minY: number,
-  minZ: number,
-  maxX: number,
-  maxY: number,
-  maxZ: number,
-  maxDist: number,
-): number | null {
-  let tMin = 0;
-  let tMax = maxDist;
-
-  if (Math.abs(dx) < 1e-8) {
-    if (ox < minX || ox > maxX) return null;
-  } else {
-    const inv = 1 / dx;
-    let t1 = (minX - ox) * inv;
-    let t2 = (maxX - ox) * inv;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if (tMin > tMax) return null;
-  }
-
-  if (Math.abs(dy) < 1e-8) {
-    if (oy < minY || oy > maxY) return null;
-  } else {
-    const inv = 1 / dy;
-    let t1 = (minY - oy) * inv;
-    let t2 = (maxY - oy) * inv;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if (tMin > tMax) return null;
-  }
-
-  if (Math.abs(dz) < 1e-8) {
-    if (oz < minZ || oz > maxZ) return null;
-  } else {
-    const inv = 1 / dz;
-    let t1 = (minZ - oz) * inv;
-    let t2 = (maxZ - oz) * inv;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    tMin = Math.max(tMin, t1);
-    tMax = Math.min(tMax, t2);
-    if (tMin > tMax) return null;
-  }
-
-  return tMin >= 0 && tMin <= maxDist ? tMin : null;
-}
-
 export function raycastObstacleDistance(
   origin: Vec3,
   dir: Vec3,
@@ -452,7 +368,7 @@ export function raycastObstacleDistance(
     }
     const baseY = obs.baseY ?? 0;
     const topY = baseY + obs.height;
-    const t = raycastAabb(
+    const t = rayBoxDistance(
       origin.x,
       origin.y,
       origin.z,
@@ -460,10 +376,10 @@ export function raycastObstacleDistance(
       dir.y,
       dir.z,
       obs.x - obs.halfW,
-      baseY,
-      obs.z - obs.halfD,
       obs.x + obs.halfW,
+      baseY,
       topY,
+      obs.z - obs.halfD,
       obs.z + obs.halfD,
       closest,
     );

@@ -1,3 +1,4 @@
+import { clamp } from "../../shared/gameMath.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import {
   BEDROCK_DEPTH,
@@ -53,10 +54,6 @@ const SHED_MAX_Y = 3.6;
 const SHED_MIN_Z = SHED_TERMINAL_POS.z - 2.2;
 const SHED_MAX_Z = SHED_TERMINAL_POS.z + 2.2;
 const SCRATCH_GRADIENT: MutableVec3 = { x: 0, y: -1, z: 0 };
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
 
 function applyHardBounds(state: PlayerPhysicsState, wasUnderground: boolean): boolean {
   let landedOnRoof = false;

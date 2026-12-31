@@ -21,6 +21,7 @@ import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
+import { canPaintTextures } from "../../shared/babylonSceneUtils.ts";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import {
   COURTYARD_STONE_ALBEDO_ASSET,
@@ -299,20 +300,6 @@ interface ShrineMote {
 function deterministicHash(seed: number): number {
   const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
   return x - Math.floor(x);
-}
-
-function canCreateProceduralTexture(scene: Scene): boolean {
-  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
-    return false;
-  }
-  try {
-    const probe = document.createElement("canvas");
-    probe.width = 4;
-    probe.height = 4;
-    return probe.getContext("2d") !== null;
-  } catch {
-    return false;
-  }
 }
 
 function freezeStaticMesh(mesh: Mesh, unindex = true): void {
@@ -903,7 +890,7 @@ export class HellbreakerArenaBuilder {
     this.scene = scene;
     this.catalog = catalog;
 
-    const useTextures = canCreateProceduralTexture(scene);
+    const useTextures = canPaintTextures(scene);
 
     // Lightweight procedural Fire-vs-Storm IBL cubemap so packed PBR metallic/roughness maps POP
     this.envCubeTex = buildFireStormEnvironmentCube(scene);

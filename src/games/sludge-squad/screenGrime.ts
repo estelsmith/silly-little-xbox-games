@@ -1,3 +1,5 @@
+import { createLcgRandom, smoothstep } from "../../shared/gameMath.ts";
+
 /** Half the logical HUD size: soft blood and tar upscale cleanly and cost under 1 MB each. */
 const GRIME_W = 640;
 const GRIME_H = 360;
@@ -38,19 +40,6 @@ const PALETTES: Readonly<Record<ScreenGrimeKind, GrimePalette>> = {
     drips: 34,
   },
 };
-
-function createRng(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    return state / 4294967296;
-  };
-}
-
-function smoothstep(lo: number, hi: number, v: number): number {
-  const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
-  return t * t * (3 - 2 * t);
-}
 
 /** Tileless value noise on a small random lattice. */
 function createNoise(rng: () => number): (x: number, y: number) => number {
@@ -167,7 +156,7 @@ export function createScreenGrimeCanvas(doc: Document, kind: ScreenGrimeKind): H
   const ctx = canvas.getContext("2d");
   if (ctx) {
     const palette = PALETTES[kind];
-    const rng = createRng(kind === "blood" ? 71993 : 40127);
+    const rng = createLcgRandom(kind === "blood" ? 71993 : 40127);
     paintFilm(ctx, palette, createNoise(rng));
     paintDrops(ctx, palette, rng);
   }

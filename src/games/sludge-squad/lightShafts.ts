@@ -1,5 +1,6 @@
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
+import { smoothstep } from "../../shared/gameMath.ts";
 
 export interface LightShaft {
   readonly x: number;
@@ -20,11 +21,6 @@ const NEAR_FADE_START = 9;
 const NEAR_FADE_END = 24;
 const FAR_FADE_START = 60;
 const FAR_FADE_END = 105;
-
-function smoothstep(edge0: number, edge1: number, value: number): number {
-  const t = Math.min(1, Math.max(0, (value - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
 
 /** Brightness (0..1) of a shaft whose axis passes `distance` metres from the camera. */
 export function lightShaftFade(distance: number): number {

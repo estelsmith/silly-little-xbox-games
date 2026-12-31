@@ -29,6 +29,7 @@ import {
   createHighScoreStore,
   getSafeStorage,
   readStorageJson,
+  sanitizeFloat,
   writeStorageJson,
 } from "../../shared/storage.ts";
 import type { StorageLike } from "../../shared/storage.ts";
@@ -66,14 +67,8 @@ function asList(value: unknown, longest: number): readonly unknown[] | null {
   return Array.isArray(value) && value.length <= longest ? (value as unknown[]) : null;
 }
 
-function asNumber(value: unknown, min: number, max: number, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.min(max, Math.max(min, value))
-    : fallback;
-}
-
 function asInt(value: unknown, min: number, max: number, fallback: number): number {
-  return Math.floor(asNumber(value, min, max, fallback));
+  return Math.floor(sanitizeFloat(value, min, max, fallback));
 }
 
 function isInt(value: unknown, min: number, max: number): value is number {
@@ -99,7 +94,7 @@ function sanitizePart(value: unknown): PlacedPart | null {
     return null;
   }
   const spec = PARTS[kind];
-  const hp = asNumber(raw["hp"], 0, spec.hp, spec.hp);
+  const hp = sanitizeFloat(raw["hp"], 0, spec.hp, spec.hp);
   const float = spec.partClass === "float";
   return {
     id: raw["id"],
@@ -109,8 +104,8 @@ function sanitizePart(value: unknown): PlacedPart | null {
     hp,
     holed: float && (hp <= 0 || raw["holed"] === true),
     wrecked: !float && (hp <= 0 || raw["wrecked"] === true),
-    reloadSec: asNumber(raw["reloadSec"], 0, 20, 0),
-    jamSec: asNumber(raw["jamSec"], 0, 20, 0),
+    reloadSec: sanitizeFloat(raw["reloadSec"], 0, 20, 0),
+    jamSec: sanitizeFloat(raw["jamSec"], 0, 20, 0),
   };
 }
 
@@ -157,8 +152,8 @@ function sanitizeCrew(value: unknown, raft: RaftState): CrewMember[] | null {
       return null;
     }
     const member = createCrewMember(raw["id"], name.slice(0, 24), species, trait, home);
-    member.belly = asNumber(raw["belly"], 0, 100, member.belly);
-    member.cheer = asNumber(raw["cheer"], 0, 100, member.cheer);
+    member.belly = sanitizeFloat(raw["belly"], 0, 100, member.belly);
+    member.cheer = sanitizeFloat(raw["cheer"], 0, 100, member.cheer);
     crew.push(member);
   }
   return crew;
@@ -256,19 +251,19 @@ export function sanitizeRun(value: unknown): RunState | null {
     scrap: asInt(raw["scrap"], 0, MOST, 0),
     grub: asInt(raw["grub"], 0, MOST, 0),
     corks: asInt(raw["corks"], 0, DIFFICULTY[difficulty].corks, 0),
-    water: asNumber(raw["water"], 0, 99, 0),
+    water: sanitizeFloat(raw["water"], 0, 99, 0),
     raft,
     crew,
     nextCrewId: highestId + 1,
     whistle: oneOf<WhistleId>(raw["whistle"], keysOf(WHISTLE_MULT)) ?? "steady",
     finaleStage,
     finaleTargetHp: finaleTargetHp(finaleStage).map((full, i) =>
-      asNumber(savedHp[i], 0, full, full),
+      sanitizeFloat(savedHp[i], 0, full, full),
     ),
     isAshore: raw["isAshore"] === true,
     hintsSeen: HINTS.filter((hint) => asList(raw["hintsSeen"], 20)?.includes(hint)),
     tally: sanitizeTally(raw["tally"]),
-    elapsedSec: asNumber(raw["elapsedSec"], 0, MOST, 0),
+    elapsedSec: sanitizeFloat(raw["elapsedSec"], 0, MOST, 0),
   };
 }
 

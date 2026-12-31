@@ -1,3 +1,4 @@
+import { isFiniteNumber } from "../../shared/gameMath.ts";
 import { getSafeStorage, writeStorageJson, type StorageLike } from "../../shared/storage.ts";
 import { GRID_X, GRID_Y, GRID_Z, MAX_PLACED_LAMPS, SHOVEL_TIERS } from "./config.ts";
 import type { PlacedLamp, RunStats } from "./simulation.ts";
@@ -148,15 +149,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isFiniteNum(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
 function isFiniteVec3(
   value: unknown,
 ): value is { readonly x: number; readonly y: number; readonly z: number } {
   return (
-    isRecord(value) && isFiniteNum(value["x"]) && isFiniteNum(value["y"]) && isFiniteNum(value["z"])
+    isRecord(value) &&
+    isFiniteNumber(value["x"]) &&
+    isFiniteNumber(value["y"]) &&
+    isFiniteNumber(value["z"])
   );
 }
 
@@ -168,7 +168,7 @@ export function parseDigSaveData(raw: string): DigSaveData | null {
     }
     if (
       typeof parsed["savedAtIso"] !== "string" ||
-      !isFiniteNum(parsed["seed"]) ||
+      !isFiniteNumber(parsed["seed"]) ||
       typeof parsed["densityRleBase64"] !== "string"
     ) {
       return null;
@@ -183,23 +183,23 @@ export function parseDigSaveData(raw: string): DigSaveData | null {
       return null;
     }
     if (
-      !isFiniteNum(player["x"]) ||
-      !isFiniteNum(player["y"]) ||
-      !isFiniteNum(player["z"]) ||
-      !isFiniteNum(player["yaw"]) ||
-      !isFiniteNum(player["pitch"])
+      !isFiniteNumber(player["x"]) ||
+      !isFiniteNumber(player["y"]) ||
+      !isFiniteNumber(player["z"]) ||
+      !isFiniteNumber(player["yaw"]) ||
+      !isFiniteNumber(player["pitch"])
     ) {
       return null;
     }
     if (
-      !isFiniteNum(economy["cash"]) ||
-      !isFiniteNum(economy["battery"]) ||
-      !isFiniteNum(economy["shovelTierIdx"]) ||
-      !isFiniteNum(economy["batteryTierIdx"]) ||
-      !isFiniteNum(economy["backpackTierIdx"]) ||
-      !isFiniteNum(economy["jetpackTierIdx"]) ||
-      !isFiniteNum(economy["lamps"]) ||
-      !isFiniteNum(economy["dynamite"]) ||
+      !isFiniteNumber(economy["cash"]) ||
+      !isFiniteNumber(economy["battery"]) ||
+      !isFiniteNumber(economy["shovelTierIdx"]) ||
+      !isFiniteNumber(economy["batteryTierIdx"]) ||
+      !isFiniteNumber(economy["backpackTierIdx"]) ||
+      !isFiniteNumber(economy["jetpackTierIdx"]) ||
+      !isFiniteNumber(economy["lamps"]) ||
+      !isFiniteNumber(economy["dynamite"]) ||
       (economy["headlampOwned"] !== undefined && typeof economy["headlampOwned"] !== "boolean") ||
       typeof economy["headlampEnabled"] !== "boolean" ||
       typeof economy["vaultUnlocked"] !== "boolean"
@@ -207,12 +207,12 @@ export function parseDigSaveData(raw: string): DigSaveData | null {
       return null;
     }
     if (
-      !isFiniteNum(stats["maxDepth"]) ||
-      !isFiniteNum(stats["totalCashEarned"]) ||
-      !isFiniteNum(stats["totalDirtDug"]) ||
-      !isFiniteNum(stats["treasuresCollected"]) ||
-      !isFiniteNum(stats["pipesNicked"]) ||
-      !isFiniteNum(stats["elapsedSec"])
+      !isFiniteNumber(stats["maxDepth"]) ||
+      !isFiniteNumber(stats["totalCashEarned"]) ||
+      !isFiniteNumber(stats["totalDirtDug"]) ||
+      !isFiniteNumber(stats["treasuresCollected"]) ||
+      !isFiniteNumber(stats["pipesNicked"]) ||
+      !isFiniteNumber(stats["elapsedSec"])
     ) {
       return null;
     }

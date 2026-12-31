@@ -1,3 +1,4 @@
+import { createSvgElement, fitHudToCanvas } from "../../shared/hudDom.ts";
 import {
   appendInlineHintElements,
   createXboxGlyphElement,
@@ -81,7 +82,6 @@ import type {
 
 const LOGICAL_W = 1280;
 const LOGICAL_H = 720;
-const SVG_NS = "http://www.w3.org/2000/svg";
 const COMPASS_HALF_TRAVEL_PX = 152;
 const COMPASS_PX_PER_DEG = COMPASS_HALF_TRAVEL_PX / 90;
 /** The heading tape repeats past 0-360 so both edges stay filled at any heading. */
@@ -4916,29 +4916,6 @@ function createKeycap(doc: Document, label: string, inline = false): HTMLElement
   kbd.dataset["keycap"] = "true";
   kbd.textContent = label;
   return kbd;
-}
-
-function createSvgElement(
-  doc: Document,
-  tag:
-    | "svg"
-    | "defs"
-    | "linearGradient"
-    | "radialGradient"
-    | "stop"
-    | "g"
-    | "path"
-    | "line"
-    | "circle"
-    | "ellipse"
-    | "rect"
-    | "polygon"
-    | "text",
-): SVGElement | HTMLElement {
-  if (typeof doc.createElementNS === "function") {
-    return doc.createElementNS(SVG_NS, tag);
-  }
-  return doc.createElement("span");
 }
 
 function buildGrenadeDirChevronSvg(doc: Document): SVGElement | HTMLElement {
@@ -10364,10 +10341,7 @@ export class SludgeSquadHud {
     }
     const safeWidth = Number.isFinite(fittedWidth) ? fittedWidth : LOGICAL_W;
     const safeHeight = Number.isFinite(fittedHeight) ? fittedHeight : LOGICAL_H;
-    const scaleX = safeWidth / LOGICAL_W;
-    const scaleY = safeHeight / LOGICAL_H;
-    const scale = Math.max(0.25, Math.min(scaleX, scaleY));
-    this.root.style.transform = `translate(-50%, -50%) scale(${String(scale)})`;
+    fitHudToCanvas(this.root, safeWidth, safeHeight);
   }
 
   update(snapshot: ToxicHudSnapshot): void {

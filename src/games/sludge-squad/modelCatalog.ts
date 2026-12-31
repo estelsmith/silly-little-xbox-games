@@ -4,6 +4,8 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import type { Scene } from "@babylonjs/core/scene";
+import { clamp01Finite } from "../../shared/gameMath.ts";
+import { linearColorToSrgb } from "../../shared/modelAssets.ts";
 import {
   ModelCatalog,
   type ModelCatalogOptions,
@@ -326,31 +328,6 @@ interface PbrLikeMaterial extends Material {
   alphaCutOff?: number;
 }
 
-function clamp01(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) {
-    return 0;
-  }
-  return value >= 1 ? 1 : value;
-}
-
-function linearChannelToSrgb(value: number, maxOut = 1): number {
-  if (!Number.isFinite(value) || value <= 0) {
-    return 0;
-  }
-  if (value <= 0.0031308) {
-    return Math.min(maxOut, 12.92 * value);
-  }
-  return Math.min(maxOut, 1.055 * Math.pow(value, 1 / 2.4) - 0.055);
-}
-
-function linearColorToSrgb(color: Color3, maxOut = 1): Color3 {
-  return new Color3(
-    linearChannelToSrgb(color.r, maxOut),
-    linearChannelToSrgb(color.g, maxOut),
-    linearChannelToSrgb(color.b, maxOut),
-  );
-}
-
 function convertHordeOrPropPbrToStandard(
   pbr: PbrLikeMaterial,
   maxLights: number,
@@ -361,8 +338,8 @@ function convertHordeOrPropPbrToStandard(
   const albedoTex = pbr.albedoTexture ?? null;
   const albedoLinear = pbr.albedoColor ?? Color3.White();
   const albedoSrgb = linearColorToSrgb(albedoLinear, 1);
-  const metallic = clamp01(pbr.metallic ?? 0);
-  const roughness = clamp01(pbr.roughness ?? 0.55);
+  const metallic = clamp01Finite(pbr.metallic ?? 0);
+  const roughness = clamp01Finite(pbr.roughness ?? 0.55);
 
   if (albedoTex) {
     albedoTex.anisotropicFilteringLevel = 4;
@@ -377,9 +354,9 @@ function convertHordeOrPropPbrToStandard(
   } else {
     const diffuseScale = 1 - metallic * 0.32;
     std.diffuseColor = new Color3(
-      clamp01(albedoSrgb.r * diffuseScale),
-      clamp01(albedoSrgb.g * diffuseScale),
-      clamp01(albedoSrgb.b * diffuseScale),
+      clamp01Finite(albedoSrgb.r * diffuseScale),
+      clamp01Finite(albedoSrgb.g * diffuseScale),
+      clamp01Finite(albedoSrgb.b * diffuseScale),
     );
   }
 
@@ -474,7 +451,7 @@ function convertHordeOrPropPbrToStandard(
     }
   }
 
-  std.alpha = clamp01(pbr.alpha);
+  std.alpha = clamp01Finite(pbr.alpha);
   if (pbr.transparencyMode !== null) {
     std.transparencyMode = pbr.transparencyMode;
   }

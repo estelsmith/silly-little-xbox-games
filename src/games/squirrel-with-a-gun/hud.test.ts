@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { formatClock } from "../../shared/hudDom.ts";
 import { FakeDocument, type FakeElement } from "../../../tests/helpers/fakeDom.ts";
-import { formatHeistClock, SquirrelHud } from "./hud.ts";
+import { SquirrelHud } from "./hud.ts";
 import { SquirrelSimulation } from "./simulation.ts";
 
 describe("SquirrelHud", () => {
   it("formats heist clock cleanly", () => {
-    expect(formatHeistClock(0)).toBe("00:00");
-    expect(formatHeistClock(84.9)).toBe("01:24");
-    expect(formatHeistClock(-5)).toBe("00:00");
+    expect(formatClock(0)).toBe("00:00");
+    expect(formatClock(84.9)).toBe("01:24");
+    expect(formatClock(-5)).toBe("00:00");
   });
 
   it("handles headless stub containers safely without throwing", () => {

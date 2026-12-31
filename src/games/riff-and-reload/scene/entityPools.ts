@@ -16,9 +16,10 @@ import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.t
 import { StageHazardComponent, type StageHazardKind } from "../components/stageHazardComponent.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import {
-  PoolableComponent,
   findOldestLivePoolActor,
   optimizeStaticActor,
+  parkPooledEntity,
+  PoolableComponent,
   releaseEntity,
 } from "../../../shared/poolable.ts";
 import type { EnemyArchetype, WeaponId } from "../config.ts";
@@ -161,34 +162,34 @@ export class RiffEntityPools {
 
     // Pre-warm high-churn pools so even early waves avoid runtime spikes
     for (let i = 0; i < 48; i += 1) {
-      this.releaseParked(this.allocateBullet());
+      parkPooledEntity(this.allocateBullet());
     }
     for (let i = 0; i < 16; i += 1) {
-      this.releaseParked(this.allocateVfxActor());
+      parkPooledEntity(this.allocateVfxActor());
     }
     for (let i = 0; i < 4; i += 1) {
-      this.releaseParked(this.allocateBeamEntry().actor);
-      this.releaseParked(this.allocateGrenade());
-      this.releaseParked(this.allocateWeaponCalloutEntry().label);
+      parkPooledEntity(this.allocateBeamEntry().actor);
+      parkPooledEntity(this.allocateGrenade());
+      parkPooledEntity(this.allocateWeaponCalloutEntry().label);
     }
     for (let i = 0; i < 12; i += 1) {
-      this.releaseParked(this.allocateFloatingText());
+      parkPooledEntity(this.allocateFloatingText());
     }
     for (let i = 0; i < 6; i += 1) {
-      this.releaseParked(this.allocatePickup());
-      this.releaseParked(this.allocateTelegraph());
+      parkPooledEntity(this.allocatePickup());
+      parkPooledEntity(this.allocateTelegraph());
     }
     for (let i = 0; i < 4; i += 1) {
-      this.releaseParked(this.allocateHazard());
+      parkPooledEntity(this.allocateHazard());
     }
     for (let i = 0; i < 10; i += 1) {
-      this.releaseParked(this.allocateEnemy("rusher"));
+      parkPooledEntity(this.allocateEnemy("rusher"));
     }
     for (let i = 0; i < 5; i += 1) {
-      this.releaseParked(this.allocateEnemy("shooter"));
+      parkPooledEntity(this.allocateEnemy("shooter"));
     }
     for (let i = 0; i < 3; i += 1) {
-      this.releaseParked(this.allocateEnemy("spreader"));
+      parkPooledEntity(this.allocateEnemy("spreader"));
     }
   }
 
@@ -490,14 +491,14 @@ export class RiffEntityPools {
 
   releaseCombatEntities(): void {
     for (const entity of this.combatEntities) {
-      this.releaseParked(entity);
+      parkPooledEntity(entity);
     }
     this.particles.clear();
   }
 
   releaseAll(): void {
     for (const entity of this.allEntities) {
-      this.releaseParked(entity);
+      parkPooledEntity(entity);
     }
     this.particles.clear();
   }
@@ -540,16 +541,6 @@ export class RiffEntityPools {
     actor.vel.setTo(0, 0);
     actor.angularVelocity = 0;
     actor.pos.setTo(PARK_X, PARK_Y);
-  }
-
-  private releaseParked(entity: Entity): void {
-    if (entity.isKilled || !entity.has(PoolableComponent)) {
-      return;
-    }
-    const poolable = entity.get(PoolableComponent);
-    if (!poolable.inPool) {
-      poolable.releaseToPool();
-    }
   }
 
   private acquireVfxActor(): Actor {

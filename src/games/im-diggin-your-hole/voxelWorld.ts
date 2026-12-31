@@ -1,3 +1,4 @@
+import { clamp, lerp } from "../../shared/gameMath.ts";
 import {
   BEDROCK_DEPTH,
   CHUNK_HEIGHT_CELLS,
@@ -119,14 +120,6 @@ function cellNoiseHash(x: number, y: number, z: number): number {
   h = ((h ^ (h >> 13)) * 1274126177) | 0;
   h = h ^ (h >> 16);
   return ((h >>> 0) % 1000) / 1000;
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
 }
 
 function writeTerrainVertexColor(

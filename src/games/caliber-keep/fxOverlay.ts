@@ -9,6 +9,7 @@ import {
   type ExcaliburGraphicsContext,
   type Scene,
 } from "excalibur";
+import { clamp01Finite } from "../../shared/gameMath.ts";
 import { detachNonLabelGraphics, optimizeStaticActor } from "../../shared/poolable.ts";
 import { createCrispCanvas, traceRoundedRect, UI_FONT_FAMILY } from "../../shared/ui.ts";
 import { VecPool } from "../../shared/vecPool.ts";
@@ -365,10 +366,6 @@ function readSimExtensions(sim: FxSimReadView): FxSimReadView {
 
 function readRoomDarkness(room: RoomDarknessView): number {
   return room.darknessSec ?? 0;
-}
-
-function clampUnit(value: number, fallback = 0): number {
-  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
 }
 
 function sampleTorchFlicker(timeSec: number, phase: number): number {
@@ -2610,7 +2607,8 @@ export class GungeonFxOverlay {
       if (!sigil.alive) {
         continue;
       }
-      const progress = sigil.durationSec > 0 ? clampUnit(sigil.timerSec / sigil.durationSec, 0) : 0;
+      const progress =
+        sigil.durationSec > 0 ? clamp01Finite(sigil.timerSec / sigil.durationSec, 0) : 0;
       const baseR = 16 + progress * 10;
       const rot = sim.runTimeSec * 4.5 + sigil.id;
 
@@ -2906,7 +2904,7 @@ export class GungeonFxOverlay {
       }
       const progress =
         Number.isFinite(hazard.durationSec) && hazard.durationSec > 0
-          ? clampUnit(hazard.timerSec / hazard.durationSec)
+          ? clamp01Finite(hazard.timerSec / hazard.durationSec)
           : 0;
       const pulse = 1 + Math.sin(t * 22 + hazard.id) * 0.06;
       const r = hazard.radius * pulse;
@@ -2977,7 +2975,7 @@ export class GungeonFxOverlay {
       if (chest.opened || chest.broken || chest.fuseDoused || chest.fuseTimerSec <= 0) {
         continue;
       }
-      const frac = clampUnit(chest.fuseTimerSec / CHEST_FUSE_DURATION_SEC, 0);
+      const frac = clamp01Finite(chest.fuseTimerSec / CHEST_FUSE_DURATION_SEC, 0);
       const startX = chest.x + 15;
       const startY = chest.y + 6;
       const cordLen = 6 + frac * 22;
@@ -3254,7 +3252,7 @@ export class GungeonFxOverlay {
         continue;
       }
       const ratio =
-        Number.isFinite(table.maxHp) && table.maxHp > 0 ? clampUnit(table.hp / table.maxHp) : 0;
+        Number.isFinite(table.maxHp) && table.maxHp > 0 ? clamp01Finite(table.hp / table.maxHp) : 0;
       const barW = 36;
       const barH = 4;
       const bx = table.x - barW * 0.5;
@@ -3374,7 +3372,7 @@ export class GungeonFxOverlay {
 
       // Basilisk Siren petrifying gaze expanding shriek ring
       if (enemy.petrifyFlashSec > 0) {
-        const prog = 1 - clampUnit(enemy.petrifyFlashSec / 0.65, 0);
+        const prog = 1 - clamp01Finite(enemy.petrifyFlashSec / 0.65, 0);
         const gazeR = 26 + prog * 150;
         this.drawRingWithPool(
           ctx,
@@ -3425,7 +3423,7 @@ export class GungeonFxOverlay {
 
       // Enemy attack telegraph glint ring + 4-point star near weapon muzzle
       if (enemy.telegraphSec > 0 && enemy.telegraphDurationSec > 0) {
-        const progress = 1 - clampUnit(enemy.telegraphSec / enemy.telegraphDurationSec, 0);
+        const progress = 1 - clamp01Finite(enemy.telegraphSec / enemy.telegraphDurationSec, 0);
         const aim = Number.isFinite(enemy.aimAngle) ? enemy.aimAngle : 0;
         const dist = enemy.isBoss ? 34 : 18;
         const gx = enemy.x + Math.cos(aim) * dist;
@@ -3600,7 +3598,7 @@ export class GungeonFxOverlay {
       if (!flash.active) {
         continue;
       }
-      const ratio = clampUnit(flash.remainingSec / MUZZLE_FLASH_DURATION_SEC, 0);
+      const ratio = clamp01Finite(flash.remainingSec / MUZZLE_FLASH_DURATION_SEC, 0);
       const s = flash.scale * (0.72 + ratio * 0.42);
       const c = Math.cos(flash.aimAngle);
       const sn = Math.sin(flash.aimAngle);
@@ -3704,7 +3702,7 @@ export class GungeonFxOverlay {
     for (const wave of sim.blankWaves) {
       const t =
         Number.isFinite(wave.durationSec) && wave.durationSec > 0
-          ? clampUnit(wave.ageSec / wave.durationSec, 1)
+          ? clamp01Finite(wave.ageSec / wave.durationSec, 1)
           : 1;
       const fade = Math.max(0, 1 - t);
       const stepIdx = Math.max(
@@ -3762,7 +3760,7 @@ export class GungeonFxOverlay {
     if (p.isReloading) {
       const ratio =
         Number.isFinite(p.reloadDurationSec) && p.reloadDurationSec > 0
-          ? clampUnit(p.reloadElapsedSec / p.reloadDurationSec, 1)
+          ? clamp01Finite(p.reloadElapsedSec / p.reloadDurationSec, 1)
           : 1;
 
       ctx.drawRectangle(
@@ -3804,7 +3802,7 @@ export class GungeonFxOverlay {
 
     // 2. Player Overhead Burn Meter (player.burnMeter > 0)
     if (p.burnMeter > 0.01) {
-      const burnRatio = clampUnit(p.burnMeter, 0);
+      const burnRatio = clamp01Finite(p.burnMeter, 0);
       const burnY = p.isReloading ? reloadY - 10 : reloadY;
       const flicker = Math.sin(sim.runTimeSec * 28) > 0;
       const fillColor = burnRatio >= 0.65 && flicker ? COLOR_BURN_FILL_HIGH : COLOR_BURN_FILL_LOW;
@@ -3839,9 +3837,9 @@ export class GungeonFxOverlay {
     let chargeRatio = 0;
     let isThrowCharge = false;
     if (p.chargeSec > 0.04 && activeGun?.chargeSec && activeGun.chargeSec > 0) {
-      chargeRatio = clampUnit(p.chargeSec / activeGun.chargeSec, 0);
+      chargeRatio = clamp01Finite(p.chargeSec / activeGun.chargeSec, 0);
     } else if (p.emptyThrowChargeSec > 0.04) {
-      chargeRatio = clampUnit(p.emptyThrowChargeSec / EMPTY_THROW_CHARGE_SEC, 0);
+      chargeRatio = clamp01Finite(p.emptyThrowChargeSec / EMPTY_THROW_CHARGE_SEC, 0);
       isThrowCharge = true;
     }
     if (chargeRatio > 0) {
