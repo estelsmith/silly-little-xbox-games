@@ -1,4 +1,5 @@
 import "@babylonjs/loaders/glTF/2.0/glTFLoader";
+import "@babylonjs/loaders/glTF/2.0/Extensions/EXT_meshopt_compression";
 import "@babylonjs/loaders/glTF/2.0/Extensions/KHR_materials_emissive_strength";
 import "@babylonjs/loaders/glTF/2.0/Extensions/KHR_texture_basisu";
 import type { AnimationGroup } from "@babylonjs/core/Animations/animationGroup";
@@ -8,14 +9,16 @@ import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
 import type { Material } from "@babylonjs/core/Materials/material";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { MeshoptCompression } from "@babylonjs/core/Meshes/Compression/meshoptCompression";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { KhronosTextureContainer2 } from "@babylonjs/core/Misc/khronosTextureContainer2";
 import type { Node as BabylonNode } from "@babylonjs/core/node";
 import type { Scene } from "@babylonjs/core/scene";
 
 const KTX2_BASE_RELATIVE_PATH = "./ktx2/";
+const MESHOPT_BASE_RELATIVE_PATH = "./meshopt/";
 
-function resolveSelfHostedKtx2BaseUrl(baseHref?: string): string {
+function resolveSelfHostedBaseUrl(relativePath: string, baseHref?: string): string {
   const globalLocation = (globalThis as { readonly location?: { readonly href?: unknown } })
     .location;
   const candidateHref =
@@ -23,12 +26,12 @@ function resolveSelfHostedKtx2BaseUrl(baseHref?: string): string {
 
   if (candidateHref && /^https?:\/\//i.test(candidateHref)) {
     try {
-      return new URL(KTX2_BASE_RELATIVE_PATH, candidateHref).href;
+      return new URL(relativePath, candidateHref).href;
     } catch {
-      return KTX2_BASE_RELATIVE_PATH;
+      return relativePath;
     }
   }
-  return KTX2_BASE_RELATIVE_PATH;
+  return relativePath;
 }
 
 /**
@@ -37,7 +40,7 @@ function resolveSelfHostedKtx2BaseUrl(baseHref?: string): string {
  * and Xbox UWP WebView2 never depend on external CDN fetches.
  */
 export function configureSelfHostedKtx2Decoder(baseHref?: string): string {
-  const baseUrl = resolveSelfHostedKtx2BaseUrl(baseHref);
+  const baseUrl = resolveSelfHostedBaseUrl(KTX2_BASE_RELATIVE_PATH, baseHref);
   KhronosTextureContainer2.URLConfig = {
     jsDecoderModule: `${baseUrl}babylon.ktx2Decoder.js`,
     wasmUASTCToASTC: `${baseUrl}uastc_astc.wasm`,
@@ -53,7 +56,18 @@ export function configureSelfHostedKtx2Decoder(baseHref?: string): string {
   return baseUrl;
 }
 
+/**
+ * Points Babylon.js's `EXT_meshopt_compression` geometry decoder at the self-hosted copy under
+ * `public/meshopt/` (copied to `dist/meshopt/`), for the same reason. Its WASM is inlined.
+ */
+export function configureSelfHostedMeshoptDecoder(baseHref?: string): string {
+  const url = `${resolveSelfHostedBaseUrl(MESHOPT_BASE_RELATIVE_PATH, baseHref)}meshopt_decoder.js`;
+  MeshoptCompression.Configuration = { decoder: { url } };
+  return url;
+}
+
 configureSelfHostedKtx2Decoder();
+configureSelfHostedMeshoptDecoder();
 
 export type ModelKind = "prop" | "vehicle" | "character" | "environment";
 export type ModelPivot = "bottom-center" | "center" | "preserve";

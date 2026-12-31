@@ -10,6 +10,11 @@ import { composeModelContactSheet, type TurntableViewInput } from "./contactShee
 import { auditGlbBudgets, parseGlbMetadata, type GlbInspection } from "./glbInspect.ts";
 import { compressGlbTexturesToKtx2, KTX2_COMPRESSOR_VERSION } from "./ktx2Compress.ts";
 import {
+  auditGlbGeometry,
+  compressGlbGeometry,
+  MESHOPT_COMPRESSOR_VERSION,
+} from "./meshoptCompress.ts";
+import {
   validateGameModelManifest,
   type ResolvedGameModelManifest,
   type ResolvedModelManifestEntry,
@@ -30,6 +35,7 @@ const REQUIRED_KTX2_PUBLIC_FILES: readonly string[] = [
   "msc_basis_transcoder.wasm",
   "zstddec.wasm",
 ];
+const REQUIRED_MESHOPT_PUBLIC_FILES: readonly string[] = ["meshopt_decoder.js"];
 
 const TURNTABLE_VIEWS: readonly { readonly slug: string; readonly label: string }[] = [
   { slug: "hero_front", label: "3/4 FRONT" },
@@ -46,6 +52,7 @@ export interface ModelPipelineRunOptions {
   readonly force?: boolean;
   readonly blenderBin?: string;
   readonly ktx2PublicDir?: string;
+  readonly meshoptPublicDir?: string;
 }
 
 interface ModelPipelineGameSummary {
@@ -239,6 +246,12 @@ export function computeModelSourceHash(
             ktx2CompressorVersion: KTX2_COMPRESSOR_VERSION,
           }
         : {}),
+      ...(entry.geometryCompression !== "none"
+        ? {
+            geometryCompression: entry.geometryCompression,
+            meshoptCompressorVersion: MESHOPT_COMPRESSOR_VERSION,
+          }
+        : {}),
       doubleSidedMaterials: [...entry.doubleSidedMaterials].sort(),
       ...(sortedExtraDeps.length > 0 ? { extraHashDeps: sortedExtraDeps } : {}),
       params: canonicalizeJsonValue(entry.params),
@@ -298,6 +311,17 @@ function invokeBlenderRunner(
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+}
+
+function auditEntryGeometry(
+  gameId: string,
+  entry: ResolvedModelManifestEntry,
+  glbBytes: Uint8Array,
+): Promise<readonly string[]> {
+  return auditGlbGeometry(glbBytes, {
+    label: `[${gameId}] ${entry.id}`,
+    requireCompression: entry.geometryCompression !== "none",
+  });
 }
 
 async function readTurntableContactSheet(
@@ -426,28 +450,31 @@ export async function runModelAssetPipeline(
     return blenderBin;
   };
 
-  let ktx2PublicChecked = false;
-  const checkKtx2PublicFiles = (): void => {
-    if (ktx2PublicChecked) {
+  const checkedDecoders = new Set<string>();
+  const checkDecoderPublicFiles = (
+    dirName: "ktx2" | "meshopt",
+    label: string,
+    requiredFiles: readonly string[],
+    dirOverride: string | undefined,
+  ): void => {
+    if (checkedDecoders.has(dirName)) {
       return;
     }
-    ktx2PublicChecked = true;
-    const defaultKtx2Dir = path.join(rootDir, "public", "ktx2");
+    checkedDecoders.add(dirName);
+    const defaultDir = path.join(rootDir, "public", dirName);
     const shouldCheck =
-      options.ktx2PublicDir !== undefined ||
-      fs.existsSync(defaultKtx2Dir) ||
+      dirOverride !== undefined ||
+      fs.existsSync(defaultDir) ||
       fs.existsSync(path.join(rootDir, "public")) ||
       fs.existsSync(path.join(rootDir, "package.json"));
     if (!shouldCheck) {
       return;
     }
-    const ktx2Dir = options.ktx2PublicDir ?? defaultKtx2Dir;
-    const missing = REQUIRED_KTX2_PUBLIC_FILES.filter(
-      (file) => !fs.existsSync(path.join(ktx2Dir, file)),
-    );
+    const decoderDir = dirOverride ?? defaultDir;
+    const missing = requiredFiles.filter((file) => !fs.existsSync(path.join(decoderDir, file)));
     if (missing.length > 0) {
       errors.push(
-        `Missing required self-hosted KTX2 decoder/WASM file(s) in ${path.relative(rootDir, ktx2Dir) || "public/ktx2"}: ${missing.join(", ")}`,
+        `Missing required self-hosted ${label} file(s) in ${path.relative(rootDir, decoderDir) || `public/${dirName}`}: ${missing.join(", ")}`,
       );
     }
   };
@@ -479,7 +506,20 @@ export async function runModelAssetPipeline(
       manifest.textureCompression !== "none" ||
       manifest.models.some((model) => model.textureCompression !== "none")
     ) {
-      checkKtx2PublicFiles();
+      checkDecoderPublicFiles(
+        "ktx2",
+        "KTX2 decoder/WASM",
+        REQUIRED_KTX2_PUBLIC_FILES,
+        options.ktx2PublicDir,
+      );
+    }
+    if (manifest.models.some((model) => model.geometryCompression !== "none")) {
+      checkDecoderPublicFiles(
+        "meshopt",
+        "meshopt decoder",
+        REQUIRED_MESHOPT_PUBLIC_FILES,
+        options.meshoptPublicDir,
+      );
     }
 
     const outAssetsDir = path.join(gameTargetDir, "assets");
@@ -537,12 +577,29 @@ export async function runModelAssetPipeline(
       declaredPreviewFiles.add(path.resolve(previewPath));
 
       const matchesFilter = assetFilter === undefined || assetFilter === entry.id;
-      const isUpToDate =
+      // When compression is the only thing missing, compress the existing output in place: the
+      // geometry is already current, and a Blender re-export could change more than its size.
+      const compressInPlace =
         mode === "build" &&
+        matchesFilter &&
         !force &&
+        entry.geometryCompression !== "none" &&
         fs.existsSync(outPath) &&
-        fs.existsSync(previewPath) &&
-        existingSourceHashes?.get(entry.id) === sourceHash;
+        existingSourceHashes?.get(entry.id) ===
+          computeModelSourceHash(gameSrcDir, { ...entry, geometryCompression: "none" });
+      if (compressInPlace) {
+        const compressed = await compressGlbGeometry(fs.readFileSync(outPath));
+        const tempPath = path.join(outAssetsDir, `.${entry.id}.tmp-${String(process.pid)}.glb`);
+        fs.writeFileSync(tempPath, compressed.glbBytes);
+        fs.renameSync(tempPath, outPath);
+      }
+      const isUpToDate =
+        compressInPlace ||
+        (mode === "build" &&
+          !force &&
+          fs.existsSync(outPath) &&
+          fs.existsSync(previewPath) &&
+          existingSourceHashes?.get(entry.id) === sourceHash);
       const shouldBuildThisEntry = mode === "build" && matchesFilter && !isUpToDate;
 
       if (shouldBuildThisEntry) {
@@ -588,19 +645,26 @@ export async function runModelAssetPipeline(
               fs.writeFileSync(tempOutPath, glbBytes);
             }
           }
+          if (entry.geometryCompression !== "none") {
+            glbBytes = (await compressGlbGeometry(glbBytes)).glbBytes;
+            fs.writeFileSync(tempOutPath, glbBytes);
+          }
           const inspection = parseGlbMetadata(glbBytes);
-          const budgetErrors = auditGlbBudgets(inspection, {
-            label: `[${gameId}] ${entry.id}`,
-            maxTriangles: entry.maxTriangles,
-            maxBytes: entry.maxBytes,
-            maxMaterials: entry.maxMaterials,
-            ...(entry.maxTextureDimension !== undefined
-              ? { maxTextureDimension: entry.maxTextureDimension }
-              : {}),
-            ...(entry.maxVramBytes !== undefined ? { maxVramBytes: entry.maxVramBytes } : {}),
-            requiredAnimations: entry.requiredAnimations,
-            requireKtx2: entry.textureCompression !== "none",
-          });
+          const budgetErrors = [
+            ...auditGlbBudgets(inspection, {
+              label: `[${gameId}] ${entry.id}`,
+              maxTriangles: entry.maxTriangles,
+              maxBytes: entry.maxBytes,
+              maxMaterials: entry.maxMaterials,
+              ...(entry.maxTextureDimension !== undefined
+                ? { maxTextureDimension: entry.maxTextureDimension }
+                : {}),
+              ...(entry.maxVramBytes !== undefined ? { maxVramBytes: entry.maxVramBytes } : {}),
+              requiredAnimations: entry.requiredAnimations,
+              requireKtx2: entry.textureCompression !== "none",
+            }),
+            ...(await auditEntryGeometry(gameId, entry, glbBytes)),
+          ];
           if (budgetErrors.length > 0) {
             errors.push(...budgetErrors);
             continue;
@@ -638,18 +702,21 @@ export async function runModelAssetPipeline(
         try {
           const glbBytes = fs.readFileSync(outPath);
           const inspection = parseGlbMetadata(glbBytes);
-          const budgetErrors = auditGlbBudgets(inspection, {
-            label: `[${gameId}] ${entry.id}`,
-            maxTriangles: entry.maxTriangles,
-            maxBytes: entry.maxBytes,
-            maxMaterials: entry.maxMaterials,
-            ...(entry.maxTextureDimension !== undefined
-              ? { maxTextureDimension: entry.maxTextureDimension }
-              : {}),
-            ...(entry.maxVramBytes !== undefined ? { maxVramBytes: entry.maxVramBytes } : {}),
-            requiredAnimations: entry.requiredAnimations,
-            requireKtx2: entry.textureCompression !== "none",
-          });
+          const budgetErrors = [
+            ...auditGlbBudgets(inspection, {
+              label: `[${gameId}] ${entry.id}`,
+              maxTriangles: entry.maxTriangles,
+              maxBytes: entry.maxBytes,
+              maxMaterials: entry.maxMaterials,
+              ...(entry.maxTextureDimension !== undefined
+                ? { maxTextureDimension: entry.maxTextureDimension }
+                : {}),
+              ...(entry.maxVramBytes !== undefined ? { maxVramBytes: entry.maxVramBytes } : {}),
+              requiredAnimations: entry.requiredAnimations,
+              requireKtx2: entry.textureCompression !== "none",
+            }),
+            ...(await auditEntryGeometry(gameId, entry, glbBytes)),
+          ];
           if (budgetErrors.length > 0) {
             errors.push(...budgetErrors);
             continue;
@@ -827,6 +894,7 @@ export async function renderStandaloneModel(
         fs.writeFileSync(glbPath, glbBytes);
       }
     }
+    // Previews stay uncompressed: Blender cannot reopen EXT_meshopt_compression files.
     const inspection = parseGlbMetadata(glbBytes);
     const contactSheet = await readTurntableContactSheet(modelId, tempViewsDir, inspection);
     fs.writeFileSync(contactSheetPath, contactSheet);

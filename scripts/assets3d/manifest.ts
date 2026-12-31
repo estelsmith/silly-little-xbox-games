@@ -2,6 +2,7 @@ import path from "node:path";
 import type { ModelKind, ModelPivot } from "../../src/shared/modelAssets.ts";
 
 export type TextureCompressionMode = "none" | "auto" | "uastc" | "etc1s";
+type GeometryCompressionMode = "none" | "meshopt";
 
 export interface ResolvedModelManifestEntry {
   readonly id: string;
@@ -16,6 +17,7 @@ export interface ResolvedModelManifestEntry {
   readonly flatShading: boolean;
   readonly exportAnimations: boolean;
   readonly textureCompression: TextureCompressionMode;
+  readonly geometryCompression: GeometryCompressionMode;
   readonly maxTriangles: number;
   readonly maxBytes: number;
   readonly maxMaterials: number;
@@ -33,6 +35,7 @@ export interface ResolvedGameModelManifest {
   readonly gameId: string;
   readonly styleGuide?: string;
   readonly textureCompression: TextureCompressionMode;
+  readonly geometryCompression: GeometryCompressionMode;
   readonly models: readonly ResolvedModelManifestEntry[];
 }
 
@@ -53,6 +56,10 @@ const VALID_TEXTURE_COMPRESSION_MODES: ReadonlySet<string> = new Set<TextureComp
   "auto",
   "uastc",
   "etc1s",
+]);
+const VALID_GEOMETRY_COMPRESSION_MODES: ReadonlySet<string> = new Set<GeometryCompressionMode>([
+  "none",
+  "meshopt",
 ]);
 
 const MODEL_ID_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -145,10 +152,25 @@ function assertTextureCompressionMode(
   return value as TextureCompressionMode;
 }
 
+function assertGeometryCompressionMode(
+  value: unknown,
+  fallback: GeometryCompressionMode,
+  fieldPath: string,
+): GeometryCompressionMode {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (typeof value !== "string" || !VALID_GEOMETRY_COMPRESSION_MODES.has(value)) {
+    throw new Error(`${fieldPath} must be one of: none, meshopt`);
+  }
+  return value as GeometryCompressionMode;
+}
+
 function validateModelEntry(
   raw: unknown,
   index: number,
   defaultTextureCompression: TextureCompressionMode,
+  defaultGeometryCompression: GeometryCompressionMode,
 ): ResolvedModelManifestEntry {
   const prefix = `models[${String(index)}]`;
   if (!isPlainRecord(raw)) {
@@ -255,6 +277,11 @@ function validateModelEntry(
     defaultTextureCompression,
     `${prefix}.textureCompression`,
   );
+  const geometryCompression = assertGeometryCompressionMode(
+    raw["geometryCompression"],
+    defaultGeometryCompression,
+    `${prefix}.geometryCompression`,
+  );
 
   const maxTriangles =
     raw["maxTriangles"] === undefined
@@ -357,6 +384,7 @@ function validateModelEntry(
     flatShading,
     exportAnimations,
     textureCompression,
+    geometryCompression,
     maxTriangles,
     maxBytes,
     maxMaterials,
@@ -399,6 +427,11 @@ export function validateGameModelManifest(
     "none",
     "Model manifest textureCompression",
   );
+  const geometryCompression = assertGeometryCompressionMode(
+    raw["geometryCompression"],
+    "meshopt",
+    "Model manifest geometryCompression",
+  );
 
   const rawModels = raw["models"];
   if (!Array.isArray(rawModels)) {
@@ -408,7 +441,7 @@ export function validateGameModelManifest(
   const models: ResolvedModelManifestEntry[] = [];
   const seenIds = new Set<string>();
   for (let i = 0; i < rawModels.length; i += 1) {
-    const entry = validateModelEntry(rawModels[i], i, textureCompression);
+    const entry = validateModelEntry(rawModels[i], i, textureCompression, geometryCompression);
     if (seenIds.has(entry.id)) {
       throw new Error(`Duplicate model id "${entry.id}" in manifest`);
     }
@@ -421,6 +454,7 @@ export function validateGameModelManifest(
     gameId: expectedGameId,
     ...(styleGuide !== undefined ? { styleGuide } : {}),
     textureCompression,
+    geometryCompression,
     models,
   };
 }

@@ -60,6 +60,7 @@ export default tseslint.config(
       "test-results/**",
       "xbox-uwp/**",
       "public/ktx2/**",
+      "public/meshopt/**",
     ],
   },
   js.configs.recommended,

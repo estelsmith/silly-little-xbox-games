@@ -17,6 +17,7 @@ import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
+import { MeshoptDecoder } from "meshoptimizer/decoder";
 import { describe, expect, it, vi, type MockInstance } from "vitest";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
 import {
@@ -4782,6 +4783,16 @@ interface SkinnedGlbJson {
   readonly bufferViews: ReadonlyArray<{
     readonly byteOffset?: number;
     readonly byteStride?: number;
+    readonly extensions?: {
+      readonly EXT_meshopt_compression?: {
+        readonly byteOffset?: number;
+        readonly byteLength: number;
+        readonly byteStride: number;
+        readonly count: number;
+        readonly mode: string;
+        readonly filter?: string;
+      };
+    };
   }>;
 }
 
@@ -4797,6 +4808,7 @@ const COMPONENTS: Readonly<Record<string, number>> = {
 class PosedGlb {
   readonly json: SkinnedGlbJson;
   private readonly bin: Buffer;
+  private readonly decodedViews = new Map<number, Buffer>();
   private readonly parents: Int32Array;
   private readonly positions: Float64Array;
   private readonly joints: Float64Array;
@@ -4827,6 +4839,26 @@ class PosedGlb {
     this.height = top;
   }
 
+  /** A compressed bufferView, decoded with the reference decoder; others are read in place. */
+  private decodedView(index: number): Buffer | undefined {
+    const packed = this.json.bufferViews[index]?.extensions?.EXT_meshopt_compression;
+    if (!packed) return undefined;
+    const cached = this.decodedViews.get(index);
+    if (cached) return cached;
+    const decoded = Buffer.alloc(packed.count * packed.byteStride);
+    const start = packed.byteOffset ?? 0;
+    MeshoptDecoder.decodeGltfBuffer(
+      decoded,
+      packed.count,
+      packed.byteStride,
+      this.bin.subarray(start, start + packed.byteLength),
+      packed.mode,
+      packed.filter,
+    );
+    this.decodedViews.set(index, decoded);
+    return decoded;
+  }
+
   private read(index: number): Float64Array {
     const accessor = this.json.accessors[index];
     if (!accessor) throw new Error(`missing accessor ${String(index)}`);
@@ -4834,17 +4866,19 @@ class PosedGlb {
     const width = COMPONENTS[accessor.type] ?? 1;
     const size = { 5121: 1, 5123: 2, 5126: 4 }[accessor.componentType] ?? 4;
     const stride = view?.byteStride ?? width * size;
-    const base = (view?.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+    const decoded = this.decodedView(accessor.bufferView);
+    const bytes = decoded ?? this.bin;
+    const base = (decoded ? 0 : (view?.byteOffset ?? 0)) + (accessor.byteOffset ?? 0);
     const out = new Float64Array(accessor.count * width);
     for (let i = 0; i < accessor.count; i += 1) {
       for (let c = 0; c < width; c += 1) {
         const at = base + i * stride + c * size;
         const raw =
           size === 4
-            ? this.bin.readFloatLE(at)
+            ? bytes.readFloatLE(at)
             : size === 2
-              ? this.bin.readUInt16LE(at)
-              : this.bin.readUInt8(at);
+              ? bytes.readUInt16LE(at)
+              : bytes.readUInt8(at);
         out[i * width + c] = accessor.normalized ? raw / (size === 2 ? 65535 : 255) : raw;
       }
     }
@@ -4991,7 +5025,8 @@ function heightsOf(vertices: Float64Array): number[] {
 const ZOMBIE_IDS = TOXIC_MODEL_IDS.filter((id) => id.startsWith("zombie-"));
 const COMMANDO_IDS = TOXIC_MODEL_IDS.filter((id) => id.startsWith("commando-"));
 
-describe("Sludge Squad compiled character animation", () => {
+describe("Sludge Squad compiled character animation", async () => {
+  await MeshoptDecoder.ready;
   it.each([...ZOMBIE_IDS, ...COMMANDO_IDS, "slob-boss" as const])(
     "%s plants its feet at the published walk stride",
     (id) => {

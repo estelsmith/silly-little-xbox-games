@@ -19,12 +19,14 @@ This workspace uses a two-stage 3D asset workflow powered by headless **Blender*
    headlessly, normalize scale/pivot/shading, compress embedded PBR textures to **KTX2 / Basis
    Universal (`KHR_texture_basisu`)** when `textureCompression` is enabled (`"auto"`, `"uastc"`, or
    `"etc1s"` — **always enable `"textureCompression": "auto"` whenever models embed textures**,
-   especially `512–2048px` maps and parity hill-climbs!), export game-ready `.glb` files into
+   especially `512–2048px` maps and parity hill-climbs!), compress vertex and index data with
+   **meshopt (`EXT_meshopt_compression`)** (on by default), export game-ready `.glb` files into
    `src/games/<game-id>/assets/`, emit typed `models.generated.ts`, and render a 4-angle studio
    contact sheet at `assets-src/<game-id>/.preview/<id>.model.contact.png`.
 3. **Verification (CI-safe, enforced in `yarn verify`):** `yarn assets3d:check` validates every
    `models.json`, parses `.glb` binaries directly in Node (no Blender required in CI), verifies KTX2
-   headers & `KHR_texture_basisu` compliance whenever `textureCompression` is enabled, enforces
+   headers & `KHR_texture_basisu` compliance whenever `textureCompression` is enabled, decodes meshopt
+   geometry and checks it against the accessor counts and bounds, enforces
    triangle/material/byte/animation budgets, checks source-hash freshness against
    `models.generated.ts`, and blocks untracked `.glb`/`.gltf` files in `src/games/*/assets/`.
 
@@ -63,6 +65,17 @@ Never commit raw uncompiled `.glb` or `.gltf` files directly inside `src/games/<
   `KHR_texture_basisu` and points Babylon.js's decoder at self-hosted WASM files under
   `public/ktx2/` (copied to `dist/ktx2/`) so Xbox Series X|S ANGLE D3D11 transcodes directly to
   hardware `BC7`/`BC1` (**4×–8× lower VRAM**) with zero external CDN requests.
+
+- **Geometry Compression Is On by Default (`"geometryCompression": "meshopt"`):** The compiler
+  (`scripts/assets3d/meshoptCompress.ts`) rounds normals (within `0.03°`), texture coordinates, and
+  skin weights to a fine grid, then packs all vertex data with meshopt. Vertex positions stay exact:
+  overlapping parts in the same plane would otherwise swap which one shows. Triangles, vertex
+  order, node transforms, pivots, skins, and animation data are unchanged, and Babylon still
+  hands game code plain `Float32Array`s, so merging, instancing, and direct vertex reads work as
+  before. The decoder is self-hosted in `public/meshopt/`. When only the compression step is out of
+  date, `yarn assets3d:build` recompresses the existing `.glb` instead of re-running Blender. Set
+  `"geometryCompression": "none"` on a model if a close-up ever shows a problem. Blender cannot open
+  a compressed `.glb`: edit the source in `assets-src/`, never the compiled file.
 
 ## Step-by-Step Workflow
 
@@ -166,8 +179,8 @@ Import the generated descriptor from `./assets/models.generated.ts` and wrap it 
 `createManagedModelAsset(...)` from `src/shared/modelAssets.ts`:
 
 - Importing `src/shared/modelAssets.ts` automatically registers `@babylonjs/loaders/glTF/2.0/glTFLoader`,
-  `KHR_materials_emissive_strength`, and `KHR_texture_basisu` (with self-hosted `public/ktx2/`
-  transcoders) while keeping `@babylonjs/loaders` lazily code-split out of the launcher and 2D games.
+  `KHR_materials_emissive_strength`, `KHR_texture_basisu` (with self-hosted `public/ktx2/`
+  transcoders), and `EXT_meshopt_compression` (with the self-hosted `public/meshopt/` decoder) while keeping `@babylonjs/loaders` lazily code-split out of the launcher and 2D games.
 - **Set `maxSimultaneousLights` on `createManagedModelAsset(...)`, NOT on `model.instantiate(...)`:**
   Pass `{ maxSimultaneousLights: 4 }` to `createManagedModelAsset(asset, scene, { maxSimultaneousLights: 4 })`,
   call `await model.ensureLoaded()` once per scene, then call `model.instantiate({ namePrefix, freezeWorldMatrix })`
