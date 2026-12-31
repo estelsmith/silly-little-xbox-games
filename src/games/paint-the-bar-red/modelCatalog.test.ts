@@ -644,4 +644,125 @@ describe("BarModelCatalog", () => {
       restoreCanvas();
     }
   });
+
+  it("defers loading when autoLoad is false and runs concurrency-capped progressive queue with cancel support", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const progressSnapshots: Array<{ loaded: number; total: number }> = [];
+
+    const mockLoader = vi.fn(async (_source: string | ArrayBufferView, targetScene: Scene) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      const mat = new PBRMaterial("prog-pbr", targetScene);
+      const mesh = new Mesh("prog-mesh", targetScene);
+      mesh.material = mat;
+      return {
+        materials: [mat],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mesh.dispose();
+          mat.dispose();
+        },
+      } as unknown as AssetContainer;
+    });
+
+    const catalog = new BarModelCatalog(scene, {
+      loader: mockLoader,
+      initialLevelId: "biker-bar",
+      autoLoad: false,
+      onAllLoaded,
+    });
+
+    expect(catalog.isReady()).toBe(false);
+    expect(catalog.loadedModelCount).toBe(0);
+    expect(mockLoader).not.toHaveBeenCalled();
+
+    const queue = catalog.startActiveLevelLoad({
+      concurrency: 3,
+      notifyOnComplete: false,
+      onProgress: (loaded, total) => {
+        progressSnapshots.push({ loaded, total });
+      },
+    });
+    const completed = await queue.promise;
+
+    expect(completed).toBe(true);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.loadedModelCount).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    expect(peakInFlight).toBeLessThanOrEqual(3);
+    expect(peakInFlight).toBeGreaterThanOrEqual(2);
+    expect(progressSnapshots.length).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    expect(progressSnapshots[progressSnapshots.length - 1]).toEqual({
+      loaded: LEVEL_MODEL_IDS["biker-bar"].length,
+      total: LEVEL_MODEL_IDS["biker-bar"].length,
+    });
+    expect(onAllLoaded).not.toHaveBeenCalled();
+
+    // Re-invoking startActiveLevelLoad when already loaded completes immediately
+    const alreadyDone = catalog.startActiveLevelLoad({ notifyOnComplete: true });
+    expect(await alreadyDone.promise).toBe(true);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    catalog.dispose();
+
+    // Calling startActiveLevelLoad after dispose resolves false cleanly
+    const afterDispose = catalog.startActiveLevelLoad();
+    expect(await afterDispose.promise).toBe(false);
+
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("cancels an in-flight startActiveLevelLoad queue cleanly", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const pendingResolvers: Array<(c: AssetContainer) => void> = [];
+
+    const mockLoader = vi.fn(
+      () =>
+        new Promise<AssetContainer>((resolve) => {
+          pendingResolvers.push(resolve);
+        }),
+    );
+
+    const catalog = new BarModelCatalog(scene, {
+      loader: mockLoader,
+      initialLevelId: "biker-bar",
+      autoLoad: false,
+    });
+
+    const queue = catalog.startActiveLevelLoad({ concurrency: 2 });
+    expect(pendingResolvers.length).toBe(2);
+
+    queue.cancel();
+    for (const resolve of pendingResolvers) {
+      resolve({
+        materials: [],
+        meshes: [],
+        dispose: vi.fn(),
+      } as unknown as AssetContainer);
+    }
+
+    expect(await queue.promise).toBe(false);
+    expect(catalog.isReady()).toBe(false);
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

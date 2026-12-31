@@ -3,6 +3,7 @@ import type { Material } from "@babylonjs/core/Materials/material";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import type { Scene } from "@babylonjs/core/scene";
+import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
   createManagedModelAsset,
   type CompiledModelAsset,
@@ -201,7 +202,15 @@ const DYNAMIC_FX_LIGHT_NAMES = ["bar-berserk-fx-light", "bar-fx-flash-light"] as
 export interface BarModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
   readonly initialLevelId?: LevelId;
+  readonly autoLoad?: boolean;
   readonly onAllLoaded?: () => void;
+}
+
+export interface BarModelCatalogLoadOptions {
+  readonly concurrency?: number;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly onProgress?: (loaded: number, total: number, id: BarModelId, ok: boolean) => void;
+  readonly notifyOnComplete?: boolean;
 }
 
 /**
@@ -271,6 +280,7 @@ export class BarModelCatalog {
   private readonly onAllLoaded: (() => void) | undefined;
   private readonly headlessNoLoader: boolean;
   private activeLevelId: LevelId | null = null;
+  private activeQueue: ConcurrentQueueHandle<BarModelId> | null = null;
   private loadGeneration = 0;
   private disposed = false;
   private ready = false;
@@ -311,8 +321,10 @@ export class BarModelCatalog {
       return;
     }
 
-    const initialIds = this.activeLevelId ? LEVEL_MODEL_IDS[this.activeLevelId] : BAR_MODEL_IDS;
-    void this.loadModels(initialIds);
+    if (options.autoLoad !== false) {
+      const initialIds = this.activeLevelId ? LEVEL_MODEL_IDS[this.activeLevelId] : BAR_MODEL_IDS;
+      void this.loadModels(initialIds);
+    }
   }
 
   get totalCount(): number {
@@ -344,6 +356,8 @@ export class BarModelCatalog {
     if (this.disposed) {
       return;
     }
+    this.activeQueue?.cancel();
+    this.activeQueue = null;
     this.activeLevelId = levelId;
     if (this.headlessNoLoader) {
       this.ready = true;
@@ -380,6 +394,106 @@ export class BarModelCatalog {
 
     this.ready = false;
     void this.loadModels(requiredIds);
+  }
+
+  /**
+   * Starts a concurrency-limited progressive load of the active level's required models.
+   * Safe to invoke when constructed with `autoLoad: false`; returns a cancellable handle
+   * whose `promise` resolves after `this.ready` has been updated.
+   */
+  startActiveLevelLoad(
+    options: BarModelCatalogLoadOptions = {},
+  ): ConcurrentQueueHandle<BarModelId> {
+    this.activeQueue?.cancel();
+    this.activeQueue = null;
+
+    const ids = this.activeLevelId ? LEVEL_MODEL_IDS[this.activeLevelId] : BAR_MODEL_IDS;
+    if (this.disposed) {
+      return runConcurrentQueue<BarModelId>([], () => Promise.resolve(false), {
+        isInactive: () => true,
+      });
+    }
+    if (this.headlessNoLoader) {
+      this.ready = true;
+      if (options.notifyOnComplete !== false) {
+        this.onAllLoaded?.();
+      }
+      return runConcurrentQueue<BarModelId>([], () => Promise.resolve(true), {
+        totalCount: ids.length,
+      });
+    }
+
+    const generation = ++this.loadGeneration;
+    const pendingIds: BarModelId[] = [];
+    let alreadyLoaded = 0;
+    for (const id of ids) {
+      const managed = this.assets.get(id);
+      if (managed?.isLoaded()) {
+        this.ensureContainerNormalized(id, managed);
+        this.loadedIds.add(id);
+        alreadyLoaded += 1;
+      } else {
+        pendingIds.push(id);
+      }
+    }
+
+    if (pendingIds.length === 0) {
+      this.ready = true;
+      if (options.notifyOnComplete !== false) {
+        this.onAllLoaded?.();
+      }
+      return runConcurrentQueue<BarModelId>([], () => Promise.resolve(true), {
+        alreadyLoaded,
+        totalCount: ids.length,
+      });
+    }
+
+    this.ready = false;
+    const queueHandle = runConcurrentQueue<BarModelId>(
+      pendingIds,
+      async (id) => {
+        const managed = this.assets.get(id);
+        if (!managed) {
+          return false;
+        }
+        return this.loadSingle(id, managed, generation);
+      },
+      {
+        concurrency: options.concurrency ?? 6,
+        alreadyLoaded,
+        totalCount: ids.length,
+        isInactive: () => this.disposed || generation !== this.loadGeneration,
+        yieldFrame: options.yieldFrame,
+        onItemLoaded: options.onProgress,
+      },
+    );
+    this.activeQueue = queueHandle;
+
+    const completionPromise = queueHandle.promise.then((completed) => {
+      if (this.activeQueue === queueHandle) {
+        this.activeQueue = null;
+      }
+      if (!completed || this.disposed || generation !== this.loadGeneration) {
+        return false;
+      }
+      this.ready = true;
+      if (options.notifyOnComplete !== false) {
+        this.onAllLoaded?.();
+      }
+      return true;
+    });
+
+    return {
+      promise: completionPromise,
+      prioritize: (id) => queueHandle.prioritize(id),
+      cancel: () => {
+        if (this.activeQueue === queueHandle) {
+          this.activeQueue = null;
+        }
+        queueHandle.cancel();
+      },
+      isDone: () => queueHandle.isDone(),
+    };
   }
 
   /**
@@ -513,6 +627,8 @@ export class BarModelCatalog {
     }
     this.disposed = true;
     this.loadGeneration += 1;
+    this.activeQueue?.cancel();
+    this.activeQueue = null;
     for (const entry of this.lightObservers) {
       entry.light.onEnabledStateChangedObservable.remove(entry.observer);
     }

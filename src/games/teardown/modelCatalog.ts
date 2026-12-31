@@ -1,5 +1,6 @@
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { Scene } from "@babylonjs/core/scene";
+import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
   createManagedModelAsset,
   type CompiledModelAsset,
@@ -67,16 +68,45 @@ function normalizeMaterialForScene(material: Material): void {
 export interface TeardownModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
   readonly onAllLoaded?: () => void;
+  readonly autoLoad?: boolean;
+}
+
+export interface LoadTeardownModelsOptions {
+  readonly concurrency?: number;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly onModelLoaded?: (
+    loaded: number,
+    total: number,
+    id: TeardownModelId,
+    ok: boolean,
+  ) => void;
+}
+
+function createSettledQueueHandle(completed: boolean): ConcurrentQueueHandle<TeardownModelId> {
+  return {
+    promise: Promise.resolve(completed),
+    prioritize(): boolean {
+      return false;
+    },
+    cancel(): void {},
+    isDone(): boolean {
+      return true;
+    },
+  };
 }
 
 export class TeardownModelCatalog {
+  private readonly scene: Scene;
   private readonly assets = new Map<TeardownModelId, ManagedModelAsset>();
   private readonly loadedIds = new Set<TeardownModelId>();
   private readonly onAllLoaded: (() => void) | undefined;
+  private readonly headlessNoLoader: boolean;
+  private activeQueue: ConcurrentQueueHandle<TeardownModelId> | null = null;
   private disposed = false;
   private ready = false;
 
   constructor(scene: Scene, options: TeardownModelCatalogOptions = {}) {
+    this.scene = scene;
     this.onAllLoaded = options.onAllLoaded;
 
     for (const spec of CATALOG_SPECS) {
@@ -89,14 +119,16 @@ export class TeardownModelCatalog {
       );
     }
 
-    // In headless NullEngine tests without a mock loader, short-circuit synchronously to procedural fallbacks
+    // In headless NullEngine tests without a mock loader, short-circuit cleanly to procedural fallbacks
     const isHeadless = !scene.getEngine().getRenderingCanvas();
-    if (isHeadless && !options.loader) {
-      this.ready = true;
-      return;
+    this.headlessNoLoader = isHeadless && !options.loader;
+    if (options.autoLoad !== false) {
+      if (this.headlessNoLoader) {
+        this.ready = true;
+        return;
+      }
+      void this.loadModels();
     }
-
-    void this.loadAll();
   }
 
   areModelsReady(): boolean {
@@ -136,16 +168,37 @@ export class TeardownModelCatalog {
     return inst;
   }
 
-  private async loadAll(): Promise<void> {
-    await Promise.all(
-      TEARDOWN_MODEL_IDS.map(async (id) => {
+  private isInactive(): boolean {
+    return this.disposed || this.scene.isDisposed;
+  }
+
+  loadModels(options: LoadTeardownModelsOptions = {}): ConcurrentQueueHandle<TeardownModelId> {
+    if (this.isInactive()) {
+      return createSettledQueueHandle(false);
+    }
+    if (this.ready) {
+      return createSettledQueueHandle(true);
+    }
+    if (this.activeQueue && !this.activeQueue.isDone()) {
+      return this.activeQueue;
+    }
+    if (this.headlessNoLoader) {
+      this.ready = true;
+      this.onAllLoaded?.();
+      return createSettledQueueHandle(true);
+    }
+
+    const remaining = TEARDOWN_MODEL_IDS.filter((id) => !this.loadedIds.has(id));
+    const rawHandle = runConcurrentQueue(
+      remaining,
+      async (id) => {
         const managed = this.assets.get(id);
-        if (!managed) {
-          return;
+        if (!managed || this.isInactive()) {
+          return false;
         }
         const ok = await managed.ensureLoaded();
-        if (!ok || this.disposed) {
-          return;
+        if (!ok || this.isInactive()) {
+          return false;
         }
         const container = managed.getContainer();
         if (container) {
@@ -157,14 +210,40 @@ export class TeardownModelCatalog {
           }
         }
         this.loadedIds.add(id);
-      }),
+        return true;
+      },
+      {
+        concurrency: options.concurrency ?? 6,
+        alreadyLoaded: this.loadedIds.size,
+        totalCount: TEARDOWN_MODEL_IDS.length,
+        isInactive: () => this.isInactive(),
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+        ...(options.onModelLoaded ? { onItemLoaded: options.onModelLoaded } : {}),
+      },
     );
 
-    if (this.disposed) {
-      return;
-    }
-    this.ready = true;
-    this.onAllLoaded?.();
+    const wrappedPromise = rawHandle.promise.then((completed) => {
+      if (this.activeQueue === wrappedHandle) {
+        this.activeQueue = null;
+      }
+      if (!completed || this.isInactive()) {
+        return false;
+      }
+      this.ready = true;
+      this.onAllLoaded?.();
+      return true;
+    });
+
+    const wrappedHandle: ConcurrentQueueHandle<TeardownModelId> = {
+      promise: wrappedPromise,
+      prioritize: (item) => rawHandle.prioritize(item),
+      cancel: () => {
+        rawHandle.cancel();
+      },
+      isDone: () => rawHandle.isDone(),
+    };
+    this.activeQueue = wrappedHandle;
+    return wrappedHandle;
   }
 
   dispose(): void {
@@ -172,6 +251,8 @@ export class TeardownModelCatalog {
       return;
     }
     this.disposed = true;
+    this.activeQueue?.cancel();
+    this.activeQueue = null;
     for (const managed of this.assets.values()) {
       managed.dispose();
     }

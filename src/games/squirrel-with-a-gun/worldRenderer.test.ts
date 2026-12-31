@@ -5,7 +5,7 @@ import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { WORLD_SOLIDS } from "./config.ts";
 import { LEVEL_ORDER } from "./levels.ts";
@@ -522,6 +522,130 @@ describe("SquirrelWorldRenderer", () => {
       renderer.update(0.016);
       expect(renderer.getBuiltLevelId()).toBe(id);
     }
+
+    renderer.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("supports deferBuild staged construction, 10-model Stage-1 progressive load (excluding boss-tank), and 2-pass shader warmup", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new SquirrelSimulation(true, "cookout-cul-de-sac");
+    const loadedUrls: string[] = [];
+    const baseLoader = createArticulatedMockLoader();
+    const trackingLoader: ModelContainerLoader = (source, targetScene) => {
+      if (typeof source === "string") {
+        loadedUrls.push(source);
+      }
+      return baseLoader(source, targetScene);
+    };
+
+    const renderer = new SquirrelWorldRenderer(scene, sim, {
+      modelLoader: trackingLoader,
+      deferBuild: true,
+    });
+
+    // Deferred constructor does not build stage or kick off model loads yet
+    expect(renderer.getBuiltLevelId()).toBeNull();
+    expect(renderer.getLoadedModelCount()).toBe(0);
+    expect(renderer.areModelsReady()).toBe(false);
+    expect(renderer.getInitialModelCount()).toBe(10);
+    expect(loadedUrls).toHaveLength(0);
+
+    // Updating or dispatching events before persistent build is a safe no-op
+    renderer.update(0.016);
+    renderer.handleEvents([{ type: "player-damaged", hp: 4, maxHp: 5 }]);
+    expect(renderer.getBuiltLevelId()).toBeNull();
+
+    // Stage 1 progressive model load fetches exactly 10 models (9 core + oak-tree; NO boss-tank!)
+    const progressCounts: number[] = [];
+    const queue = renderer.startInitialModelLoad({
+      concurrency: 6,
+      onProgress: (loaded) => {
+        progressCounts.push(loaded);
+      },
+    });
+    const ok = await queue.promise;
+    expect(ok).toBe(true);
+    expect(renderer.areModelsReady()).toBe(true);
+    expect(renderer.getLoadedModelCount()).toBe(10);
+    expect(progressCounts).toHaveLength(10);
+    expect(loadedUrls.some((url) => url.includes("boss-tank"))).toBe(false);
+
+    // Stage 2: persistent systems + Stage 1 neighborhood & models
+    renderer.buildPersistentSystems();
+    renderer.buildPersistentSystems(); // idempotent
+    renderer.buildInitialStageAndPopulateModels();
+    expect(renderer.getBuiltLevelId()).toBe("cookout-cul-de-sac");
+    expect(scene.getMeshByName("sq-acorn-fb-proto")).toBeNull();
+
+    // Stage 3: 2-pass wide-FOV shader warmup + 1 clean frame, restoring exact camera FOV/pose
+    const renderSpy = vi.spyOn(scene, "render");
+    const camFovBefore = sim.level.titleCamera.fov;
+    renderer.runShaderWarmup();
+    expect(renderSpy).toHaveBeenCalledTimes(3);
+    expect(renderer.getCamera().fov).toBeCloseTo(camFovBefore, 4);
+
+    renderer.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("disposes cleanly when deferBuild renderer is disposed before persistent build starts", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new SquirrelSimulation(true, "cookout-cul-de-sac");
+
+    const renderer = new SquirrelWorldRenderer(scene, sim, {
+      modelLoader: createArticulatedMockLoader(),
+      deferBuild: true,
+    });
+
+    expect(() => {
+      renderer.dispose();
+      renderer.dispose();
+    }).not.toThrow();
+
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("restores camera FOV and pose via try/finally even if scene.render throws during runShaderWarmup", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new SquirrelSimulation(true, "cookout-cul-de-sac");
+
+    const renderer = new SquirrelWorldRenderer(scene, sim, {
+      deferBuild: true,
+    });
+    renderer.buildPersistentSystems();
+    renderer.buildInitialStageAndPopulateModels();
+    renderer.update(0);
+
+    const camera = renderer.getCamera();
+    const origFov = camera.fov;
+    const origPos = camera.position.clone();
+    const origRot = camera.rotation.clone();
+
+    let fovDuringRender = 0;
+    vi.spyOn(scene, "render").mockImplementation(() => {
+      fovDuringRender = camera.fov;
+      throw new Error("warmup render failed");
+    });
+
+    expect(() => {
+      renderer.runShaderWarmup();
+    }).toThrow("warmup render failed");
+
+    expect(fovDuringRender).toBeCloseTo(1.55, 4);
+    expect(camera.fov).toBeCloseTo(origFov, 4);
+    expect(camera.position.x).toBeCloseTo(origPos.x, 4);
+    expect(camera.position.y).toBeCloseTo(origPos.y, 4);
+    expect(camera.position.z).toBeCloseTo(origPos.z, 4);
+    expect(camera.rotation.x).toBeCloseTo(origRot.x, 4);
+    expect(camera.rotation.y).toBeCloseTo(origRot.y, 4);
+    expect(camera.rotation.z).toBeCloseTo(origRot.z, 4);
 
     renderer.dispose();
     scene.dispose();

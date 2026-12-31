@@ -419,6 +419,9 @@ describe("mountTeardown headless NullEngine integration", () => {
 
     expect(debug.getActive()?.gameId).toBe(GAME_ID);
     expect(debug.getState()?.["runtime"]).toBe("babylon");
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(debug.getState()?.["loadingProgress"]).toBe(1);
+    expect(debug.getState()?.["coldLoadMs"]).toBeNull();
     expect(debug.getState()?.["totalModels"]).toBe(TEARDOWN_MODEL_IDS.length);
     expect(debug.getState()?.["modelsReady"]).toBe(true);
     expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
@@ -1057,5 +1060,383 @@ describe("mountTeardown headless NullEngine integration", () => {
     ctrl.dispose();
     scene.dispose();
     engine.dispose();
+  });
+
+  it("runs progressiveLoading: true chunk-batched startup, mutes/restores render state, warms shaders, and guards post-load input", async () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    scene.shadowsEnabled = true;
+    scene.postProcessesEnabled = true;
+    const canvasEl = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const frameResolvers: Array<() => void> = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        frameResolvers.push(resolve);
+      });
+
+    const flushFrame = async (): Promise<void> => {
+      const next = frameResolvers.shift();
+      next?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const renderSpy = vi.spyOn(scene, "render");
+
+    const ctrl = new TeardownSceneController({
+      scene,
+      canvas: canvasEl,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      modelLoader: createMockModelLoader(),
+      storage: createMemoryStorage(),
+      startInTitle: true,
+      progressiveLoading: true,
+      yieldFrame,
+    });
+
+    // Synchronously after construction: debug handle registered, overlay mounted, scene muted, chunks still dirty
+    expect(debug.getActive()?.gameId).toBe(GAME_ID);
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+    expect(debug.getState()?.["coldLoadMs"]).toBeNull();
+    expect(scene.shadowsEnabled).toBe(false);
+    expect(scene.postProcessesEnabled).toBe(false);
+    expect(ctrl.camera.layerMask).toBe(0);
+    expect(ctrl.sim.world.hasDirtyChunks()).toBe(true);
+
+    const loadingOverlay = rawContainer.findOne((el) => el.dataset["overlay"] === "loading");
+    expect(loadingOverlay).not.toBeNull();
+    expect(loadingOverlay?.style["display"]).toBe("flex");
+
+    // Switching input mode during loading updates overlay cancel hint to Xbox B glyph
+    debug.getActive()?.actions?.["setInputMode"]?.("xbox");
+    expect(loadingOverlay?.findOne((el) => el.dataset["xboxGlyph"] === "B")).not.toBeNull();
+    debug.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
+
+    // Resizing during loading updates overlay cleanly
+    ctrl.resize(960, 540);
+
+    // Canvas pointer-lock & gameplay input are suppressed while loading
+    (
+      canvasEl as unknown as { dispatch: (t: string, e?: Record<string, unknown>) => void }
+    ).dispatch("mousedown", { button: 0 });
+    (canvasEl as unknown as { dispatch: (t: string) => void }).dispatch("click");
+    expect(
+      (canvasEl as unknown as { requestPointerLock: ReturnType<typeof vi.fn> }).requestPointerLock,
+    ).not.toHaveBeenCalled();
+
+    // Underlying HUD buttons are ignored while loading
+    rawContainer.findOne((el) => el.dataset["titleAction"] === "start")?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("title");
+
+    // Advance through all yielded startup stages (Stage 0 + env + 6 chunk batches + model sync + warmup)
+    const consumeSpy = vi.spyOn(ctrl.sim.world, "consumeDirtyChunks");
+    let guard = 0;
+    while (debug.getState()?.["loading"] === true && guard < 30) {
+      ctrl.update(1 / 60);
+      await flushFrame();
+      guard += 1;
+    }
+
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(debug.getState()?.["loadingProgress"]).toBe(1);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    expect(debug.getState()?.["loadedModels"]).toBe(TEARDOWN_MODEL_IDS.length);
+    expect(typeof debug.getState()?.["coldLoadMs"]).toBe("number");
+    expect(Number(debug.getState()?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+    expect(ctrl.sim.world.hasDirtyChunks()).toBe(false);
+    // 36 chunks meshed in 6 batches of 6
+    expect(consumeSpy).toHaveBeenCalledTimes(6);
+    for (const call of consumeSpy.mock.calls) {
+      expect(call[0]).toBe(6);
+    }
+    // Render mute restored & 2-pass wide-FOV shader warmup rendered
+    expect(scene.shadowsEnabled).toBe(true);
+    expect(scene.postProcessesEnabled).toBe(true);
+    expect(ctrl.camera.layerMask).not.toBe(0);
+    expect(renderSpy).toHaveBeenCalledTimes(2);
+    expect(loadingOverlay?.style["display"]).toBe("none");
+
+    // Post-load input guard suppresses confirm/cancel for 2 frames after reveal
+    inputCtrl.setJustPressed({ confirm: true, cancel: true });
+    ctrl.update(1 / 60);
+    expect(debug.getState()?.["mode"]).toBe("title");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+    ctrl.update(1 / 60);
+    expect(debug.getState()?.["mode"]).toBe("title");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Frame 3 accepts Title input normally
+    inputCtrl.setJustPressed({ confirm: true });
+    ctrl.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    ctrl.dispose();
+    expect(rawContainer.findOne((el) => el.dataset["overlay"] === "loading")).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("supports cancel/pause abort to launcher while loading (respecting debugPanelPaused) and safe mid-load dispose", async () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    scene.shadowsEnabled = true;
+    const canvasEl = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const frameResolvers: Array<() => void> = [];
+    const modelResolvers: Array<(c: AssetContainer) => void> = [];
+    const pendingModelLoader: ModelContainerLoader = () =>
+      new Promise<AssetContainer>((resolve) => {
+        modelResolvers.push(resolve);
+      });
+
+    const ctrl = new TeardownSceneController({
+      scene,
+      canvas: canvasEl,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      modelLoader: pendingModelLoader,
+      storage: createMemoryStorage(),
+      startInTitle: true,
+      progressiveLoading: true,
+      yieldFrame: () =>
+        new Promise<void>((resolve) => {
+          frameResolvers.push(resolve);
+        }),
+    });
+
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(scene.shadowsEnabled).toBe(false);
+    expect(ctrl.camera.layerMask).toBe(0);
+
+    // While debugPanelPaused is true, cancel/pause must NOT abort to launcher
+    debug.getActive()?.onPanelOpenChange?.(true);
+    inputCtrl.setJustPressed({ cancel: true, pause: true });
+    ctrl.update(1 / 60);
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Closing debug panel re-enables cancel/pause abort while loading
+    debug.getActive()?.onPanelOpenChange?.(false);
+    ctrl.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Dispose mid-load cleans up overlay, cancels yielder/queue, and restores render mute cleanly
+    ctrl.dispose();
+    expect(scene.shadowsEnabled).toBe(true);
+    expect(ctrl.camera.layerMask).not.toBe(0);
+    expect(rawContainer.findOne((el) => el.dataset["overlay"] === "loading")).toBeNull();
+    expect(debug.getActive()).toBeNull();
+
+    // Settling deferred frame/model promises post-dispose is a safe no-op
+    for (const resolve of frameResolvers) {
+      resolve();
+    }
+    for (const resolve of modelResolvers) {
+      resolve({
+        materials: [],
+        meshes: [],
+        dispose: vi.fn(),
+      } as unknown as AssetContainer);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("restores camera FOV/pose via try/finally when shader warmup throws and restores render mute unconditionally on startup catch", async () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+
+    // Case 1: scene.render() throws during shader warmup while cancelled -> finally restores FOV/pose even without syncPresentation()
+    const engine1 = new NullEngine();
+    const scene1 = new Scene(engine1);
+    scene1.shadowsEnabled = true;
+    scene1.postProcessesEnabled = true;
+    const canvas1 = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const frameResolvers1: Array<() => void> = [];
+    const ctrl1 = new TeardownSceneController({
+      scene: scene1,
+      canvas: canvas1,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      modelLoader: createMockModelLoader(),
+      storage: createMemoryStorage(),
+      startInTitle: true,
+      progressiveLoading: true,
+      yieldFrame: () =>
+        new Promise<void>((resolve) => {
+          frameResolvers1.push(resolve);
+        }),
+    });
+
+    let warmupSeenFov = 0;
+    const renderSpy1 = vi.spyOn(scene1, "render").mockImplementationOnce(() => {
+      warmupSeenFov = ctrl1.camera.fov;
+      // Trigger launcher return before throwing so catch skips finishLoading()/syncPresentation()
+      debug.getActive()?.actions?.["returnToLauncher"]?.();
+      throw new Error("warmup-shader-error");
+    });
+
+    for (let i = 0; i < 20 && renderSpy1.mock.calls.length === 0; i += 1) {
+      const next = frameResolvers1.shift();
+      next?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    expect(renderSpy1).toHaveBeenCalledTimes(1);
+    expect(warmupSeenFov).toBeCloseTo(1.55, 4);
+    expect(ctrl1.camera.fov).toBeCloseTo(1.0, 4);
+    expect(ctrl1.camera.position.x).not.toBeCloseTo(4, 2);
+    expect(scene1.shadowsEnabled).toBe(true);
+    expect(scene1.postProcessesEnabled).toBe(true);
+    expect(ctrl1.camera.layerMask).not.toBe(0);
+
+    ctrl1.dispose();
+    scene1.dispose();
+    engine1.dispose();
+
+    // Case 2: startup throws before Stage 3 while returnedToLauncher is true -> catch still restores render mute unconditionally
+    const engine2 = new NullEngine();
+    const scene2 = new Scene(engine2);
+    scene2.shadowsEnabled = true;
+    scene2.postProcessesEnabled = true;
+    const canvas2 = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const frameResolvers2: Array<() => void> = [];
+    const ctrl2 = new TeardownSceneController({
+      scene: scene2,
+      canvas: canvas2,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      modelLoader: createMockModelLoader(),
+      storage: createMemoryStorage(),
+      startInTitle: true,
+      progressiveLoading: true,
+      yieldFrame: () =>
+        new Promise<void>((resolve) => {
+          frameResolvers2.push(resolve);
+        }),
+    });
+
+    expect(scene2.shadowsEnabled).toBe(false);
+    expect(scene2.postProcessesEnabled).toBe(false);
+    expect(ctrl2.camera.layerMask).toBe(0);
+
+    vi.spyOn(ctrl2.worldRenderer, "prepareMissionEnvironment").mockImplementationOnce(() => {
+      debug.getActive()?.actions?.["returnToLauncher"]?.();
+      throw new Error("stage-1-error-before-stage-3");
+    });
+
+    frameResolvers2.shift()?.();
+    await vi.waitFor(() => {
+      expect(scene2.shadowsEnabled).toBe(true);
+    });
+    expect(scene2.postProcessesEnabled).toBe(true);
+    expect(ctrl2.camera.layerMask).not.toBe(0);
+
+    ctrl2.dispose();
+    scene2.dispose();
+    engine2.dispose();
+
+    // Case 3: scene.render() throws during shader warmup without cancel -> recovers cleanly with FOV & render mute restored
+    const engine3 = new NullEngine();
+    const scene3 = new Scene(engine3);
+    scene3.shadowsEnabled = true;
+    scene3.postProcessesEnabled = true;
+    const canvas3 = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const frameResolvers3: Array<() => void> = [];
+    const ctrl3 = new TeardownSceneController({
+      scene: scene3,
+      canvas: canvas3,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      modelLoader: createMockModelLoader(),
+      storage: createMemoryStorage(),
+      startInTitle: true,
+      progressiveLoading: true,
+      yieldFrame: () =>
+        new Promise<void>((resolve) => {
+          frameResolvers3.push(resolve);
+        }),
+    });
+
+    vi.spyOn(scene3, "render").mockImplementationOnce(() => {
+      throw new Error("warmup-render-throw");
+    });
+
+    for (let i = 0; i < 20 && debug.getState()?.["loading"] === true; i += 1) {
+      frameResolvers3.shift()?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(ctrl3.camera.fov).toBeCloseTo(1.0, 4);
+    expect(scene3.shadowsEnabled).toBe(true);
+    expect(scene3.postProcessesEnabled).toBe(true);
+    expect(ctrl3.camera.layerMask).not.toBe(0);
+
+    ctrl3.dispose();
+    scene3.dispose();
+    engine3.dispose();
   });
 });

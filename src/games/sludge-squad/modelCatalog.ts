@@ -4,6 +4,7 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import type { Scene } from "@babylonjs/core/scene";
+import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
   createManagedModelAsset,
   type CompiledModelAsset,
@@ -196,6 +197,40 @@ export const MODEL_WALK_STRIDE_MPS: Readonly<Partial<Record<CatalogModelId, numb
 };
 
 export const TOXIC_MODEL_IDS: readonly CatalogModelId[] = CATALOG_SPECS.map((spec) => spec.id);
+
+/**
+ * Tier-1 Outpost Hub & immediate player core models loaded behind the startup overlay.
+ * Remaining operation/boss/vehicle/horde models stream in Tier-2 post-reveal.
+ */
+export const TIER1_HUB_MODEL_IDS: readonly CatalogModelId[] = [
+  "hub-barracks",
+  "barracks-terminal",
+  "class-locker",
+  "npc-leon",
+  "range-target",
+  "sandbag-bunker",
+  "supply-crate",
+  "mil-crate-cluster",
+  "jersey-barrier",
+  "explosive-barrel",
+  "wrecked-car",
+  "dead-pine",
+  "mossy-boulder",
+  "fallen-log",
+  "cliff-boulder",
+  "winch-pylon",
+  "maverick-truck",
+  "maverick-hmg-turret",
+  "tactical-hands",
+  "assault-rifle",
+  "holo-shotgun",
+  "wonderboy-bat",
+  "frag-grenade",
+  "commando-walter",
+  "commando-ruby",
+  "commando-cato",
+  "commando-astrid",
+];
 
 /**
  * All 28 organic/hero/horde/commando/weapon/hands/world models that MUST retain their native
@@ -546,7 +581,15 @@ export interface ToxicModelCatalogOptions {
 }
 
 export interface ProgressiveModelLoadOptions {
+  readonly ids?: readonly CatalogModelId[];
+  readonly concurrency?: number;
   readonly batchSize?: number;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly onModelLoaded?: (loaded: number, total: number, id: CatalogModelId) => void;
+}
+
+export interface BackgroundModelStreamOptions {
+  readonly concurrency?: number;
   readonly yieldFrame?: () => Promise<void>;
   readonly onModelLoaded?: (loaded: number, total: number, id: CatalogModelId) => void;
 }
@@ -558,6 +601,8 @@ export class ToxicModelCatalog {
   private readonly specById = new Map<CatalogModelId, CatalogEntrySpec>();
   private readonly convertedMaterials: StandardMaterial[] = [];
   private readonly loadedIds = new Set<CatalogModelId>();
+  private readonly attemptedIds = new Set<CatalogModelId>();
+  private readonly activeQueues = new Set<ConcurrentQueueHandle<CatalogModelId>>();
   private readonly onAllLoaded: (() => void) | undefined;
   private readonly skipNetworkLoad: boolean;
   private disposed = false;
@@ -614,12 +659,33 @@ export class ToxicModelCatalog {
     return this.assets.get(id)?.isLoaded() ?? false;
   }
 
+  areIdsLoaded(ids: readonly CatalogModelId[]): boolean {
+    if (this.skipNetworkLoad) {
+      return true;
+    }
+    return ids.every((id) => this.loadedIds.has(id));
+  }
+
+  getRemainingModelIds(exclude?: ReadonlySet<CatalogModelId>): CatalogModelId[] {
+    return TOXIC_MODEL_IDS.filter((id) => !this.loadedIds.has(id) && !exclude?.has(id));
+  }
+
   getAssetSpec(id: CatalogModelId): CompiledModelAsset | undefined {
     return this.specById.get(id)?.asset;
   }
 
   private isAborted(): boolean {
     return this.disposed || this.scene.isDisposed;
+  }
+
+  private checkAllLoadedAndNotify(): void {
+    if (this.ready || this.isAborted()) {
+      return;
+    }
+    if (this.attemptedIds.size >= this.assets.size) {
+      this.ready = true;
+      this.onAllLoaded?.();
+    }
   }
 
   instantiate(id: CatalogModelId, options: ModelInstanceOptions = {}): ModelInstance | null {
@@ -644,6 +710,102 @@ export class ToxicModelCatalog {
     return inst;
   }
 
+  startBackgroundStream(
+    ids?: readonly CatalogModelId[],
+    options: BackgroundModelStreamOptions = {},
+  ): ConcurrentQueueHandle<CatalogModelId> {
+    if (this.isAborted()) {
+      return {
+        promise: Promise.resolve(false),
+        prioritize(): boolean {
+          return false;
+        },
+        cancel(): void {
+          // Already aborted
+        },
+        isDone(): boolean {
+          return true;
+        },
+      };
+    }
+
+    if (this.skipNetworkLoad) {
+      if (!this.ready && (!ids || ids.length >= this.assets.size || ids.length === 0)) {
+        this.ready = true;
+        this.onAllLoaded?.();
+      }
+      return {
+        promise: Promise.resolve(true),
+        prioritize(): boolean {
+          return false;
+        },
+        cancel(): void {
+          // No-op in headless skip mode
+        },
+        isDone(): boolean {
+          return true;
+        },
+      };
+    }
+
+    const targetIds = ids ? Array.from(new Set(ids)) : this.getRemainingModelIds();
+    const pendingIds = targetIds.filter((id) => !this.loadedIds.has(id));
+    if (pendingIds.length === 0) {
+      this.checkAllLoadedAndNotify();
+      return {
+        promise: Promise.resolve(!this.isAborted()),
+        prioritize(): boolean {
+          return false;
+        },
+        cancel(): void {
+          // Already complete
+        },
+        isDone(): boolean {
+          return true;
+        },
+      };
+    }
+
+    const total = this.assets.size;
+    let loadedCount = this.loadedIds.size;
+    const rawHandle = runConcurrentQueue(pendingIds, (id) => this.loadSingleModel(id), {
+      concurrency: options.concurrency ?? 4,
+      alreadyLoaded: loadedCount,
+      totalCount: total,
+      isInactive: () => this.isAborted(),
+      ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+      onItemLoaded: (_queueLoaded, queueTotal, id, ok) => {
+        if (ok && !this.isAborted()) {
+          loadedCount += 1;
+          options.onModelLoaded?.(loadedCount, queueTotal, id);
+        }
+      },
+    });
+    this.activeQueues.add(rawHandle);
+
+    const wrappedPromise = rawHandle.promise.then((completed) => {
+      this.activeQueues.delete(rawHandle);
+      if (completed && !this.isAborted()) {
+        this.checkAllLoadedAndNotify();
+      }
+      return completed;
+    });
+
+    return {
+      promise: wrappedPromise,
+      prioritize(id: CatalogModelId): boolean {
+        return rawHandle.prioritize(id);
+      },
+      cancel: (): void => {
+        this.activeQueues.delete(rawHandle);
+        rawHandle.cancel();
+      },
+      isDone(): boolean {
+        return rawHandle.isDone();
+      },
+    };
+  }
+
   async loadProgressive(options: ProgressiveModelLoadOptions = {}): Promise<boolean> {
     if (this.isAborted()) {
       return false;
@@ -654,54 +816,105 @@ export class ToxicModelCatalog {
       if (this.isAborted()) {
         return false;
       }
-      this.ready = true;
-      this.onAllLoaded?.();
+      if (!options.ids || options.ids.length >= this.assets.size) {
+        this.ready = true;
+        this.onAllLoaded?.();
+      }
       return true;
     }
 
-    const rawBatchSize = options.batchSize ?? 3;
-    const batchSize = Number.isFinite(rawBatchSize) ? Math.max(1, Math.floor(rawBatchSize)) : 3;
-    const total = TOXIC_MODEL_IDS.length;
-    let completed = this.loadedIds.size;
-    const pendingIds = TOXIC_MODEL_IDS.filter((id) => !this.loadedIds.has(id));
-
-    for (let i = 0; i < pendingIds.length; i += batchSize) {
-      if (this.isAborted()) {
-        return false;
+    const targetIds = options.ids ? Array.from(new Set(options.ids)) : TOXIC_MODEL_IDS;
+    const total = targetIds.length;
+    let completed = 0;
+    const pendingIds: CatalogModelId[] = [];
+    for (const id of targetIds) {
+      if (this.loadedIds.has(id)) {
+        completed += 1;
+      } else {
+        pendingIds.push(id);
       }
+    }
 
-      const batch = pendingIds.slice(i, i + batchSize);
-      await Promise.all(
-        batch.map(async (id) => {
-          const ok = await this.loadSingleModel(id);
-          if (this.isAborted()) {
-            return;
-          }
-          if (ok) {
-            completed += 1;
-            options.onModelLoaded?.(completed, total, id);
-          }
-        }),
-      );
+    // Preserve explicit inter-batch frame yield cadence when callers specify legacy `batchSize` + `yieldFrame`
+    if (
+      options.batchSize !== undefined &&
+      options.concurrency === undefined &&
+      options.yieldFrame !== undefined
+    ) {
+      const batchSize = Number.isFinite(options.batchSize)
+        ? Math.max(1, Math.floor(options.batchSize))
+        : 3;
 
-      if (this.isAborted()) {
-        return false;
-      }
-
-      if (i + batchSize < pendingIds.length && options.yieldFrame) {
-        await options.yieldFrame();
+      for (let i = 0; i < pendingIds.length; i += batchSize) {
         if (this.isAborted()) {
           return false;
         }
+        const batch = pendingIds.slice(i, i + batchSize);
+        const batchHandle = runConcurrentQueue(batch, (id) => this.loadSingleModel(id), {
+          concurrency: batchSize,
+          alreadyLoaded: completed,
+          totalCount: total,
+          isInactive: () => this.isAborted(),
+          onItemLoaded: (_queueLoaded, queueTotal, id, ok) => {
+            if (ok && !this.isAborted()) {
+              completed += 1;
+              options.onModelLoaded?.(completed, queueTotal, id);
+            }
+          },
+        });
+        this.activeQueues.add(batchHandle);
+        let batchOk: boolean;
+        try {
+          batchOk = await batchHandle.promise;
+        } finally {
+          this.activeQueues.delete(batchHandle);
+        }
+        if (!batchOk || this.isAborted()) {
+          return false;
+        }
+
+        if (i + batchSize < pendingIds.length) {
+          await options.yieldFrame();
+          if (this.isAborted()) {
+            return false;
+          }
+        }
       }
+
+      if (this.isAborted()) {
+        return false;
+      }
+      this.checkAllLoadedAndNotify();
+      return true;
     }
 
-    if (this.isAborted()) {
+    const concurrency = options.concurrency ?? options.batchSize ?? 6;
+    const queueHandle = runConcurrentQueue(pendingIds, (id) => this.loadSingleModel(id), {
+      concurrency,
+      alreadyLoaded: completed,
+      totalCount: total,
+      isInactive: () => this.isAborted(),
+      ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+      onItemLoaded: (_queueLoaded, queueTotal, id, ok) => {
+        if (ok && !this.isAborted()) {
+          completed += 1;
+          options.onModelLoaded?.(completed, queueTotal, id);
+        }
+      },
+    });
+    this.activeQueues.add(queueHandle);
+    let queueOk: boolean;
+    try {
+      queueOk = await queueHandle.promise;
+    } finally {
+      this.activeQueues.delete(queueHandle);
+    }
+
+    if (!queueOk || this.isAborted()) {
       return false;
     }
 
-    this.ready = true;
-    this.onAllLoaded?.();
+    this.checkAllLoadedAndNotify();
     return true;
   }
 
@@ -825,7 +1038,11 @@ export class ToxicModelCatalog {
       return false;
     }
     const ok = await managed.ensureLoaded();
-    if (!ok || this.isAborted()) {
+    if (this.isAborted()) {
+      return false;
+    }
+    this.attemptedIds.add(id);
+    if (!ok) {
       return false;
     }
     const container = managed.getContainer();
@@ -861,6 +1078,10 @@ export class ToxicModelCatalog {
       return;
     }
     this.disposed = true;
+    for (const queue of this.activeQueues) {
+      queue.cancel();
+    }
+    this.activeQueues.clear();
     for (const managed of this.assets.values()) {
       managed.dispose();
     }
@@ -872,5 +1093,6 @@ export class ToxicModelCatalog {
     }
     this.convertedMaterials.length = 0;
     this.loadedIds.clear();
+    this.attemptedIds.clear();
   }
 }

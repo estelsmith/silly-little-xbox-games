@@ -29,12 +29,16 @@ test.describe("Teardown (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 12 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for progressive loading overlay and all 12 compiled 3D .glb models to finish loading
     await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
+      () => {
+        const state = window.__GAME_DEBUG__?.getState();
+        return state?.["loading"] === false && state["modelsReady"] === true;
+      },
       undefined,
-      { timeout: 15_000 },
+      { timeout: 30_000 },
     );
+    await expect(page.locator('[data-overlay="loading"]')).toBeHidden();
 
     const initialMetrics = await page.evaluate(() => {
       const state = window.__GAME_DEBUG__?.getState();

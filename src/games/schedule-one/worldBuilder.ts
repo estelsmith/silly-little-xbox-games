@@ -236,6 +236,10 @@ const PINE_TREE_PLACEMENTS: readonly PineTreeCoord[] = [
   { x: 20, z: 34, scale: 0.96, yaw: 2.2 },
 ];
 
+export interface ScheduleOneWorldBuilderOptions {
+  readonly deferBuild?: boolean;
+}
+
 export class ScheduleOneWorldBuilder {
   private readonly scene: Scene;
   private readonly catalog: ScheduleOneModelCatalog;
@@ -257,11 +261,11 @@ export class ScheduleOneWorldBuilder {
   private readonly streetLampConeMat: StandardMaterial;
   private readonly streetLampConesRoot: TransformNode;
   private readonly warmWindowMat: StandardMaterial;
-  private readonly sweatshopDoorMesh: Mesh;
+  private sweatshopDoorMesh: Mesh | null = null;
   private readonly sweatshopDoorStatusMat: StandardMaterial;
-  private readonly waypointRoot: TransformNode;
+  private waypointRoot: TransformNode | null = null;
   private readonly waypointBeamMat: StandardMaterial;
-  private readonly waypointDiamond: Mesh;
+  private waypointDiamond: Mesh | null = null;
 
   private animTime = 0;
   private doorOpenAlpha = 0;
@@ -270,9 +274,14 @@ export class ScheduleOneWorldBuilder {
   private lastLightingMinute = -1;
   private lastWaypointKind: "none" | "drop" | "deal" = "none";
   private isNightCached = false;
+  private built = false;
   private disposed = false;
 
-  constructor(scene: Scene, catalog: ScheduleOneModelCatalog) {
+  constructor(
+    scene: Scene,
+    catalog: ScheduleOneModelCatalog,
+    options: ScheduleOneWorldBuilderOptions = {},
+  ) {
     this.scene = scene;
     this.catalog = catalog;
     this.worldRoot = new TransformNode("hyland-point-world", scene);
@@ -332,6 +341,17 @@ export class ScheduleOneWorldBuilder {
     this.waypointBeamMat = this.makeEmissiveMat("waypoint-beam", "#22c55e");
     this.waypointBeamMat.alpha = 0.38;
     this.waypointBeamMat.backFaceCulling = false;
+
+    if (!options.deferBuild) {
+      this.build();
+    }
+  }
+
+  public build(): void {
+    if (this.disposed || this.built) {
+      return;
+    }
+    this.built = true;
 
     // Build all Hyland Point static & dynamic landmarks
     this.buildGroundRoadsAndSidewalks();
@@ -1673,7 +1693,7 @@ export class ScheduleOneWorldBuilder {
   }
 
   refreshCompiledModels(): void {
-    if (this.disposed) {
+    if (this.disposed || !this.built) {
       return;
     }
     let upgradedAny = false;
@@ -1722,7 +1742,7 @@ export class ScheduleOneWorldBuilder {
   }
 
   sync(snapshot: ScheduleOneSnapshot, dtSeconds: number): void {
-    if (this.disposed) {
+    if (this.disposed || !this.built) {
       return;
     }
     this.animTime += Math.max(0, dtSeconds);
@@ -1743,7 +1763,7 @@ export class ScheduleOneWorldBuilder {
       }
     }
     const nextDoorY = 1.35 + this.doorOpenAlpha * 2.3;
-    if (Math.abs(nextDoorY - this.lastDoorY) > 1e-5) {
+    if (this.sweatshopDoorMesh && Math.abs(nextDoorY - this.lastDoorY) > 1e-5) {
       this.lastDoorY = nextDoorY;
       this.sweatshopDoorMesh.position.y = nextDoorY;
     }
@@ -1952,6 +1972,9 @@ export class ScheduleOneWorldBuilder {
   }
 
   private syncWaypointBeacon(snapshot: ScheduleOneSnapshot): void {
+    if (!this.waypointRoot || !this.waypointDiamond) {
+      return;
+    }
     // Priority matches HUD Objective & Compass: Ready Dead Drop first, then Accepted Deal
     let readyDrop = null;
     for (let i = 0; i < snapshot.deadDrops.length; i += 1) {
@@ -2029,7 +2052,9 @@ export class ScheduleOneWorldBuilder {
     this.doorOpenAlpha = 0;
     this.lastDoorY = 1.35;
     this.lastDoorUnlocked = null;
-    this.sweatshopDoorMesh.position.y = 1.35;
+    if (this.sweatshopDoorMesh) {
+      this.sweatshopDoorMesh.position.y = 1.35;
+    }
     this.lastLightingMinute = -1;
     this.lastWaypointKind = "none";
     for (const dropVisual of this.deadDropVisuals) {
@@ -2077,6 +2102,9 @@ export class ScheduleOneWorldBuilder {
     this.purpleGrowLight.dispose();
     this.nightAccentLight.dispose();
     this.streetLampConesRoot.dispose();
+    this.sweatshopDoorMesh = null;
+    this.waypointRoot = null;
+    this.waypointDiamond = null;
     this.worldRoot.dispose();
   }
 }

@@ -146,4 +146,100 @@ describe("ShapeModelCatalog", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("defers loading when autoLoad is false, reports progress via loadAll, and cancels cleanly on dispose", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+    const progressEvents: { loaded: number; total: number }[] = [];
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const mockLoader = vi.fn(async (_source: string | ArrayBufferView, targetScene: Scene) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      const mat = new StandardMaterial("mock-deferred-mat", targetScene);
+      const mesh = new Mesh("mock-deferred-mesh", targetScene);
+      mesh.material = mat;
+      return {
+        materials: [mat],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const node = new TransformNode(nameFn("Root"), targetScene);
+          return {
+            rootNodes: [node],
+            animationGroups: [],
+            dispose: () => {
+              node.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mesh.dispose();
+          mat.dispose();
+        },
+      } as unknown as AssetContainer;
+    });
+
+    const catalog = new ShapeModelCatalog(scene, {
+      loader: mockLoader,
+      autoLoad: false,
+      onAllLoaded,
+    });
+    expect(catalog.isReady()).toBe(false);
+    expect(mockLoader).not.toHaveBeenCalled();
+
+    const ok = await catalog.loadAll({
+      concurrency: 3,
+      onModelLoaded: (loaded, total) => {
+        progressEvents.push({ loaded, total });
+      },
+    });
+    expect(ok).toBe(true);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.loadedModelCount).toBe(19);
+    expect(maxInFlight).toBeLessThanOrEqual(3);
+    expect(progressEvents).toHaveLength(19);
+    expect(progressEvents[18]).toEqual({ loaded: 19, total: 19 });
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    // Second catalog cancelled mid-load resolves false cleanly
+    const pendingResolvers: (() => void)[] = [];
+    const blockingLoader = vi.fn(
+      () =>
+        new Promise<AssetContainer>((resolve) => {
+          pendingResolvers.push(() => {
+            resolve({
+              materials: [],
+              meshes: [],
+              instantiateModelsToScene: () => ({
+                rootNodes: [],
+                animationGroups: [],
+                dispose: () => {},
+              }),
+              dispose: () => {},
+            } as unknown as AssetContainer);
+          });
+        }),
+    );
+    const cancelledCatalog = new ShapeModelCatalog(scene, {
+      loader: blockingLoader,
+      autoLoad: false,
+    });
+    const loadPromise = cancelledCatalog.loadAll({ concurrency: 1 });
+    cancelledCatalog.cancelLoad();
+    for (const release of pendingResolvers) {
+      release();
+    }
+    expect(await loadPromise).toBe(false);
+    expect(cancelledCatalog.isReady()).toBe(false);
+    expect(blockingLoader).toHaveBeenCalledTimes(1);
+    cancelledCatalog.dispose();
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

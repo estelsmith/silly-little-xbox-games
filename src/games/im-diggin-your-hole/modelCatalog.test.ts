@@ -310,4 +310,79 @@ describe("DigModelCatalog & WorldRenderer 3D model integration", () => {
 
     renderer.dispose();
   });
+
+  it("supports deferred Wave-1 concurrent loading via autoLoad: false + loadWave1() and cancels cleanly on dispose", async () => {
+    engine = new NullEngine();
+    scene = new Scene(engine);
+    const activeScene = scene;
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const progressEvents: { loaded: number; total: number }[] = [];
+
+    const loader = vi.fn(async (source: string | ArrayBufferView, targetScene: Scene) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      const url = typeof source === "string" ? source : "";
+      return createMockGlbContainer(targetScene, url);
+    });
+
+    const catalog = new DigModelCatalog(activeScene, {
+      loader,
+      autoLoad: false,
+    });
+
+    // Nothing loaded until loadWave1() is invoked
+    expect(loader).not.toHaveBeenCalled();
+    expect(catalog.isReady()).toBe(false);
+    expect(catalog.loadedModelCount).toBe(0);
+
+    const ok = await catalog.loadWave1({
+      concurrency: 3,
+      onProgress: (loaded, total) => {
+        progressEvents.push({ loaded, total });
+      },
+    });
+
+    expect(ok).toBe(true);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.loadedModelCount).toBe(WAVE1_MODEL_IDS.length);
+    expect(maxInFlight).toBeLessThanOrEqual(3);
+    expect(progressEvents).toHaveLength(WAVE1_MODEL_IDS.length);
+    expect(progressEvents[progressEvents.length - 1]).toEqual({
+      loaded: WAVE1_MODEL_IDS.length,
+      total: WAVE1_MODEL_IDS.length,
+    });
+    // Wave-2 underground models remain lazy!
+    expect(catalog.isLoaded("glow-lamp")).toBe(false);
+    expect(catalog.isLoaded("loot-diamond")).toBe(false);
+
+    catalog.dispose();
+
+    // Disposing mid-Wave-1 cancels pending queue items cleanly
+    const resolvers: (() => void)[] = [];
+    const slowLoader = vi.fn(
+      (source: string | ArrayBufferView, targetScene: Scene) =>
+        new Promise<AssetContainer>((resolve) => {
+          resolvers.push(() => {
+            resolve(createMockGlbContainer(targetScene, typeof source === "string" ? source : ""));
+          });
+        }),
+    );
+
+    const cancelCatalog = new DigModelCatalog(activeScene, {
+      loader: slowLoader,
+      autoLoad: false,
+    });
+    const loadPromise = cancelCatalog.loadWave1({ concurrency: 2 });
+    expect(slowLoader).toHaveBeenCalledTimes(2);
+    cancelCatalog.dispose();
+    for (const r of resolvers) {
+      r();
+    }
+    expect(await loadPromise).toBe(false);
+    expect(cancelCatalog.isReady()).toBe(false);
+  });
 });

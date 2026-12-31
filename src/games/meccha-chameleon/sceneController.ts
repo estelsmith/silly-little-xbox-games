@@ -1,6 +1,13 @@
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
+import {
+  createBabylonStartupSession,
+  runWideFovShaderWarmup,
+  type BabylonLoadingTheme,
+  type BabylonStartupSession,
+  type WideFovWarmupPose,
+} from "../../shared/babylonLoading.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
@@ -40,6 +47,28 @@ const PAINT_DRAG_MIN_PX = 6;
 const GAMEPAD_PAINT_INTERVAL_SEC = 0.065;
 const PAINT_STUDIO_PANEL_WIDTH_RATIO = 0.29;
 const MAX_PENDING_DRAG_PAINT_COORDS = 12; // up to 6 (x, y) pairs coalesced per rAF frame
+const WARMUP_WIDE_FOV = 1.55;
+const WARMUP_CAMERA_POSES: readonly WideFovWarmupPose[] = [
+  { x: -9.5, y: 4.4, z: -9.5, yaw: Math.PI / 4, pitch: 0.166 },
+  { x: 9.5, y: 4.4, z: 9.5, yaw: (-3 * Math.PI) / 4, pitch: 0.166 },
+];
+
+const MECCHA_LOADING_THEME: BabylonLoadingTheme = {
+  background: "radial-gradient(ellipse at 50% 24%, #2b1815 0%, #0d121d 56%, #080b12 100%)",
+  cardBackground: "rgba(13, 18, 29, 0.94)",
+  cardBorder: "rgba(62, 255, 211, 0.48)",
+  accentColor: "#3effd3",
+  barGradient: "linear-gradient(90deg, #10b981, #3effd3, #facc15)",
+  titleColor: "#ffffff",
+  eyebrowColor: "#3effd3",
+  subtitleColor: "#fde047",
+  stageColor: "#f8fafc",
+  detailColor: "#cbd5e1",
+  keycapBg: "rgba(62, 255, 211, 0.14)",
+  keycapBorder: "rgba(62, 255, 211, 0.48)",
+  titleShadow: "0 4px 22px rgba(62, 255, 211, 0.35)",
+  fontFamily: '"Segoe UI", "Trebuchet MS", system-ui, -apple-system, sans-serif',
+};
 
 function isGameRole(value: unknown): value is GameRole {
   return value === "hider" || value === "seeker";
@@ -91,6 +120,8 @@ export interface MecchaSceneControllerOptions {
   readonly modelLoader?: ModelContainerLoader;
   readonly storage?: StorageLike | null;
   readonly startInTitle?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
 }
 
 export class MecchaSceneController {
@@ -102,8 +133,10 @@ export class MecchaSceneController {
   public readonly audio: MecchaAudio;
   public readonly hud: MecchaHud;
 
+  private readonly scene: Scene;
   private readonly canvas: HTMLCanvasElement;
   private readonly context: CustomGameContext;
+  private readonly startup: BabylonStartupSession;
 
   private fittedWidth: number;
   private fittedHeight: number;
@@ -153,6 +186,7 @@ export class MecchaSceneController {
   private readonly handlePointerLockError: () => void;
 
   constructor(options: MecchaSceneControllerOptions) {
+    this.scene = options.scene;
     this.canvas = options.canvas;
     this.context = options.context;
     this.fittedWidth = options.fittedWidth;
@@ -166,6 +200,29 @@ export class MecchaSceneController {
     this.camera.fov = DEFAULT_CAMERA_FOV;
     options.scene.activeCamera = this.camera;
 
+    this.startup = createBabylonStartupSession({
+      scene: options.scene,
+      container: options.container,
+      camera: this.camera,
+      ...(options.progressiveLoading !== undefined
+        ? { progressiveLoading: options.progressiveLoading }
+        : {}),
+      ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+      isContextCancelled: () => this.disposed || this.returnedToLauncher,
+      overlay: {
+        gameId: GAME_ID,
+        eyebrow: "メッチャカメレオン • PARTY MANSION",
+        title: "MECCHA CHAMELEON",
+        subtitle: "Sample the Room · Paint Your Skin · Fool the Seeker",
+        initialStage: "INITIALIZING",
+        initialDetail: "Preparing Party Mansion stage...",
+        theme: MECCHA_LOADING_THEME,
+        initialWidth: options.fittedWidth,
+        initialHeight: options.fittedHeight,
+        visibleInitially: true,
+      },
+    });
+
     // 2. Core simulation, audio, compiled 3D catalog, world & articulated entities
     this.sim = new MecchaChameleonSimulation({
       ...(options.storage !== undefined ? { storage: options.storage } : {}),
@@ -178,8 +235,9 @@ export class MecchaSceneController {
 
     this.catalog = new MecchaModelCatalog(options.scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      autoLoad: !this.startup.progressive,
       onAllLoaded: () => {
-        if (this.disposed) {
+        if (this.disposed || this.startup.isLoading()) {
           return;
         }
         const snap = this.sim.getSnapshot();
@@ -188,148 +246,185 @@ export class MecchaSceneController {
         this.entities3d.sync(snap, [], syncDt);
       },
     });
+    this.startup.trackQueue({
+      cancel: () => {
+        this.catalog.cancelLoad();
+      },
+    });
     this.worldBuilder = new MecchaWorldBuilder(options.scene, this.catalog);
     this.entities3d = new MecchaEntities3D(options.scene, this.camera, this.catalog);
 
-    // 3. Wire every HudActions callback cleanly to simulation & 3D eyedropper
+    // 3. Wire every HudActions callback cleanly to simulation & 3D eyedropper (suppressed while loading/disposed)
+    const runHudAction = (action: () => void): void => {
+      if (this.startup.isLoading() || this.disposed || this.returnedToLauncher) {
+        return;
+      }
+      this.audio.unlock();
+      action();
+    };
     const hudActions: HudActions = {
       onSelectRole: (role) => {
-        this.audio.unlock();
-        this.sim.selectRole(role);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.selectRole(role);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectStage: (stageId) => {
-        this.audio.unlock();
-        this.sim.selectStage(stageId, true);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.selectStage(stageId, true);
+          this.flushPendingAndSync(0);
+        });
       },
       onStartRound: () => {
-        this.audio.unlock();
-        this.armPostTransitionGuard();
-        this.sim.startRound();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.armPostTransitionGuard();
+          this.sim.startRound();
+          this.flushPendingAndSync(0);
+        });
       },
       onResume: () => {
-        this.audio.unlock();
-        this.armPostTransitionGuard();
-        this.sim.setPaused(false);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.armPostTransitionGuard();
+          this.sim.setPaused(false);
+          this.flushPendingAndSync(0);
+        });
       },
       onRestartRound: () => {
-        this.audio.unlock();
-        this.armPostTransitionGuard();
-        this.sim.startRound(this.sim.role, this.sim.stageId);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.armPostTransitionGuard();
+          this.sim.startRound(this.sim.role, this.sim.stageId);
+          this.flushPendingAndSync(0);
+        });
       },
       onSwapRoleAndStart: () => {
-        this.audio.unlock();
-        this.armPostTransitionGuard();
-        this.sim.swapRoleAndStart();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.armPostTransitionGuard();
+          this.sim.swapRoleAndStart();
+          this.flushPendingAndSync(0);
+        });
       },
       onNextStageAndStart: () => {
-        this.audio.unlock();
-        this.armPostTransitionGuard();
-        this.sim.nextStageAndStart();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.armPostTransitionGuard();
+          this.sim.nextStageAndStart();
+          this.flushPendingAndSync(0);
+        });
       },
       onReturnToTitle: () => {
-        this.audio.unlock();
-        this.sim.resetRun(true);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.resetRun(true);
+          this.flushPendingAndSync(0);
+        });
       },
       onReturnToLauncher: () => {
-        this.audio.unlock();
-        this.triggerReturnToLauncher();
+        runHudAction(() => {
+          this.triggerReturnToLauncher();
+        });
       },
       onTogglePaintOverlay: () => {
-        this.audio.unlock();
-        const next: ActiveOverlay = this.sim.activeOverlay === "paint" ? "none" : "paint";
-        if (next === "none") {
-          this.armPostTransitionGuard();
-        }
-        this.sim.setOverlay(next);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          const next: ActiveOverlay = this.sim.activeOverlay === "paint" ? "none" : "paint";
+          if (next === "none") {
+            this.armPostTransitionGuard();
+          }
+          this.sim.setOverlay(next);
+          this.flushPendingAndSync(0);
+        });
       },
       onTogglePoseOverlay: () => {
-        this.audio.unlock();
-        const next: ActiveOverlay = this.sim.activeOverlay === "pose" ? "none" : "pose";
-        if (next === "none") {
-          this.armPostTransitionGuard();
-        }
-        this.sim.setOverlay(next);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          const next: ActiveOverlay = this.sim.activeOverlay === "pose" ? "none" : "pose";
+          if (next === "none") {
+            this.armPostTransitionGuard();
+          }
+          this.sim.setOverlay(next);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectPose: (pose) => {
-        this.audio.unlock();
-        this.sim.setPlayerPose(pose);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.setPlayerPose(pose);
+          this.flushPendingAndSync(0);
+        });
       },
       onToggleWallStick: () => {
-        this.audio.unlock();
-        this.sim.toggleWallStick();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.toggleWallStick();
+          this.flushPendingAndSync(0);
+        });
       },
       onLockHideEarly: () => {
-        this.audio.unlock();
-        this.armPostTransitionGuard();
-        this.sim.lockHideEarly();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.armPostTransitionGuard();
+          this.sim.lockHideEarly();
+          this.flushPendingAndSync(0);
+        });
       },
       onTriggerTaunt: () => {
-        this.audio.unlock();
-        this.sim.triggerWhistleTaunt();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.triggerWhistleTaunt();
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectSwatch: (index) => {
-        this.audio.unlock();
-        this.sim.selectSwatch(index);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.selectSwatch(index);
+          this.flushPendingAndSync(0);
+        });
       },
       onSetHsv: (h, s, v) => {
-        this.audio.unlock();
-        this.sim.setPaintColorHsv(h, s, v);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.setPaintColorHsv(h, s, v);
+          this.flushPendingAndSync(0);
+        });
       },
       onSetRoughness: (roughness) => {
-        this.audio.unlock();
-        this.sim.setPaintRoughness(roughness);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.setPaintRoughness(roughness);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectPattern: (pattern) => {
-        this.audio.unlock();
-        this.sim.setPaintPattern(pattern);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.setPaintPattern(pattern);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectBrushSize: (size) => {
-        this.audio.unlock();
-        this.sim.setBrushSize(size);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.setBrushSize(size);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectTargetZone: (zone) => {
-        this.audio.unlock();
-        this.sim.setTargetZone(zone);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.setTargetZone(zone);
+          this.flushPendingAndSync(0);
+        });
       },
       onFillBodyOrZone: () => {
-        this.audio.unlock();
-        this.sim.applyFillOrPattern();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.applyFillOrPattern();
+          this.flushPendingAndSync(0);
+        });
       },
       onTriggerEyedropper: () => {
-        this.audio.unlock();
-        this.performWorldEyedropperSample();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.performWorldEyedropperSample();
+          this.flushPendingAndSync(0);
+        });
       },
       onUndoPaint: () => {
-        this.audio.unlock();
-        this.sim.undoPaint();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.undoPaint();
+          this.flushPendingAndSync(0);
+        });
       },
       onResetPaintWhite: () => {
-        this.audio.unlock();
-        this.sim.resetPaintWhite();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.resetPaintWhite();
+          this.flushPendingAndSync(0);
+        });
       },
     };
 
@@ -341,7 +436,7 @@ export class MecchaSceneController {
 
     // 4. DOM event handlers for pointer lock, direct 3D mouse painting & RMB camera orbit
     this.handleDocumentMouseDown = (event: MouseEvent): void => {
-      if (this.disposed) {
+      if (this.disposed || this.startup.isLoading()) {
         return;
       }
       if (event.button === 0) {
@@ -351,7 +446,7 @@ export class MecchaSceneController {
     };
 
     this.handleCanvasMouseDown = (event: MouseEvent): void => {
-      if (this.disposed || this.debugPanelOpen) {
+      if (this.disposed || this.debugPanelOpen || this.startup.isLoading()) {
         return;
       }
       this.audio.unlock();
@@ -405,7 +500,7 @@ export class MecchaSceneController {
     };
 
     this.handleCanvasClick = (): void => {
-      if (this.disposed || !this.canAcquirePointerLock()) {
+      if (this.disposed || this.startup.isLoading() || !this.canAcquirePointerLock()) {
         return;
       }
       this.audio.unlock();
@@ -421,7 +516,13 @@ export class MecchaSceneController {
     };
 
     this.handleDocumentMouseMove = (event: MouseEvent): void => {
-      if (this.disposed || this.debugPanelOpen || this.sim.frozen || this.sim.debugPanelPaused) {
+      if (
+        this.disposed ||
+        this.startup.isLoading() ||
+        this.debugPanelOpen ||
+        this.sim.frozen ||
+        this.sim.debugPanelPaused
+      ) {
         return;
       }
 
@@ -513,6 +614,7 @@ export class MecchaSceneController {
       const locked = this.isPointerLocked();
       if (this.wasPointerLocked && !locked) {
         const shouldIgnore =
+          this.startup.isLoading() ||
           this.intentionalPointerUnlock ||
           this.debugPanelOpen ||
           this.sim.frozen ||
@@ -548,11 +650,115 @@ export class MecchaSceneController {
       window.addEventListener("blur", this.handleWindowBlur);
     }
 
-    // 5. Register comprehensive GameDebugHandle
+    // 5. Register comprehensive GameDebugHandle synchronously
     this.context.debug?.register(this.createDebugHandle());
 
-    // 6. Initial synchronous 3D world, entity & HUD sync
-    this.flushPendingAndSync(0);
+    // 6. Progressive async startup on real WebGL2 canvases, or immediate synchronous sync on NullEngine
+    if (this.startup.progressive) {
+      void this.runProgressiveStartup();
+    } else {
+      this.flushPendingAndSync(0);
+    }
+  }
+
+  private async yieldStartupFrame(): Promise<boolean> {
+    if (this.startup.isCancelled()) {
+      return false;
+    }
+    await this.startup.yielder.yieldFrame();
+    return !this.startup.isCancelled();
+  }
+
+  private async runProgressiveStartup(): Promise<void> {
+    try {
+      // Stage 0 (0% -> 8%): yield 1 frame so Frame 0 paints the opaque overlay cleanly
+      this.startup.setProgress(0.04, "INITIALIZING", "Preparing Party Mansion stage...");
+      if (!(await this.yieldStartupFrame())) {
+        return;
+      }
+
+      // Stage 1 (8% -> 56%): await all 10 GLBs BEFORE syncStage() so compiled props attach directly
+      const totalModels = this.catalog.getTotalModelCount();
+      this.startup.setProgress(
+        0.08,
+        "LOADING 3D MODELS",
+        `Loading compiled 3D props (0/${String(totalModels)})...`,
+      );
+      const modelsOk = await this.catalog.loadAll({
+        concurrency: 6,
+        onModelLoaded: (loaded, total) => {
+          if (this.startup.isCancelled()) {
+            return;
+          }
+          const ratio = total > 0 ? loaded / total : 1;
+          this.startup.setProgress(
+            0.08 + ratio * 0.48,
+            "LOADING 3D MODELS",
+            `Loading compiled 3D props (${String(loaded)}/${String(total)})...`,
+          );
+        },
+      });
+      if (!modelsOk || this.startup.isCancelled()) {
+        return;
+      }
+
+      // Stage 2 (56% -> 84%): build room geometry + room DynamicTextures, then chameleon rigs + paint surfaces
+      this.startup.setProgress(
+        0.56,
+        "BUILDING STAGE",
+        "Constructing Party Mansion & room textures...",
+      );
+      if (!(await this.yieldStartupFrame())) {
+        return;
+      }
+      const stageSnap = this.sim.getSnapshot();
+      this.worldBuilder.syncStage(stageSnap.stageId, stageSnap.worldRevision);
+
+      this.startup.setProgress(
+        0.72,
+        "PAINTING CHAMELEONS",
+        "Preparing chameleon rigs & paint surfaces...",
+      );
+      if (!(await this.yieldStartupFrame())) {
+        return;
+      }
+      // Keep confettiMesh.isEnabled() === false by syncing with empty events and dt = 0
+      const entitySnap = this.sim.getSnapshot();
+      this.entities3d.sync(entitySnap, [], 0);
+
+      // Stage 3 (84% -> 100%): restore camera/shadows & run 2-pass wide-FOV shader warmup behind overlay
+      this.startup.setProgress(0.84, "WARMING SHADERS", "Compiling stage shaders...");
+      if (!(await this.yieldStartupFrame())) {
+        return;
+      }
+
+      this.startup.restoreRenderMute();
+      this.startup.setProgress(0.92, "WARMING SHADERS", "Finalizing lighting & reflections...");
+
+      runWideFovShaderWarmup(this.scene, this.camera, {
+        warmupFov: WARMUP_WIDE_FOV,
+        poses: WARMUP_CAMERA_POSES,
+        isCancelled: () => this.startup.isCancelled(),
+        onAfterRestore: () => {
+          this.entities3d.resetVisualPhase();
+          this.flushPendingAndSync(0);
+        },
+        renderRestoredFrame: true,
+      });
+
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      this.startup.finish();
+    } catch {
+      this.startup.restoreRenderMute();
+      if (!this.startup.isCancelled()) {
+        this.entities3d.resetVisualPhase();
+        this.flushPendingAndSync(0);
+        this.startup.finish();
+      }
+    }
   }
 
   private isActiveGameplayMode(): boolean {
@@ -571,6 +777,7 @@ export class MecchaSceneController {
 
   private canAcquirePointerLock(): boolean {
     return (
+      !this.startup.isLoading() &&
       this.isActiveGameplayMode() &&
       this.sim.activeOverlay === "none" &&
       !this.debugPanelOpen &&
@@ -941,6 +1148,7 @@ export class MecchaSceneController {
       return;
     }
     this.returnedToLauncher = true;
+    this.startup.abort();
     this.releasePointerLock();
     this.context.returnToLauncher();
   }
@@ -1003,7 +1211,23 @@ export class MecchaSceneController {
       return;
     }
 
+    if (
+      this.startup.tickLoading(this.context.input, {
+        debugPaused: this.debugPanelOpen || this.sim.debugPanelPaused,
+        debugInputModeOverride: this.debugInputModeOverride,
+        onCancel: () => {
+          this.triggerReturnToLauncher();
+        },
+      })
+    ) {
+      this.pendingMouseDx = 0;
+      this.pendingMouseDy = 0;
+      this.pendingPaintCoords.length = 0;
+      return;
+    }
+
     const rawSnap = this.context.input.getSnapshot();
+
     if (
       rawSnap.justPressed.confirm ||
       rawSnap.justPressed.triggerRight ||
@@ -1015,6 +1239,25 @@ export class MecchaSceneController {
     }
 
     let snap: InputSnapshot = rawSnap;
+
+    if (this.startup.consumePostLoadGuard()) {
+      snap = {
+        ...snap,
+        justPressed: {
+          ...snap.justPressed,
+          confirm: false,
+          cancel: false,
+          pause: false,
+          actionPrimary: false,
+          actionSecondary: false,
+          actionTertiary: false,
+          triggerRight: false,
+          triggerLeft: false,
+          bumperLeft: false,
+          bumperRight: false,
+        },
+      };
+    }
 
     // If an overlay/menu transitioned into active gameplay while fire/primary is held, latch until release
     const inActiveNow = this.isActiveGameplayMode() && this.sim.activeOverlay === "none";
@@ -1125,6 +1368,7 @@ export class MecchaSceneController {
     this.fittedWidth = width;
     this.fittedHeight = height;
     this.hud.resize(width, height);
+    this.startup.resize(width, height);
   }
 
   private setDebugPanelPaused(paused: boolean): void {
@@ -1133,7 +1377,9 @@ export class MecchaSceneController {
     if (paused) {
       this.releasePointerLock();
     }
-    this.flushPendingAndSync(0);
+    if (!this.startup.isLoading()) {
+      this.flushPendingAndSync(0);
+    }
   }
 
   private runStepFrame(dtArg?: unknown): void {
@@ -1423,7 +1669,17 @@ export class MecchaSceneController {
           } else {
             this.debugInputModeOverride = null;
           }
-          this.flushPendingAndSync(0);
+          if (this.startup.isLoading()) {
+            this.startup.tickLoading(this.context.input, {
+              debugPaused: true,
+              debugInputModeOverride: this.debugInputModeOverride,
+              onCancel: () => {
+                this.triggerReturnToLauncher();
+              },
+            });
+          } else {
+            this.flushPendingAndSync(0);
+          }
         },
         setPaused: (paused: unknown) => {
           if (typeof paused === "boolean") {
@@ -1454,7 +1710,10 @@ export class MecchaSceneController {
           runtime: "babylon",
           ...simDebug,
           debugPanelPaused: this.sim.debugPanelPaused,
-          modelsReady: this.catalog.areModelsReady(),
+          loading: this.startup.isLoading(),
+          loadingProgress: Number(this.startup.getProgress().toFixed(3)),
+          modelsReady: !this.startup.isLoading() && this.catalog.areModelsReady(),
+          coldLoadMs: this.startup.progressive ? this.startup.getColdLoadMs() : null,
           loadedModels: this.catalog.getLoadedModelCount(),
           totalModels: this.catalog.getTotalModelCount(),
           activeLights: this.worldBuilder.getActiveLightCount(),
@@ -1478,6 +1737,7 @@ export class MecchaSceneController {
       return;
     }
     this.disposed = true;
+    this.startup.dispose();
     this.sim.setDebugPanelPaused(false);
     this.debugPanelOpen = false;
     this.mouseLeftDown = false;

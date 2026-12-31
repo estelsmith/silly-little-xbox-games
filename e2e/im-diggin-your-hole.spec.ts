@@ -28,12 +28,16 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 10 Wave 1 surface & starter compiled 3D .glb models to finish loading
+    // Wait for progressive loading + all 10 Wave 1 surface & starter compiled 3D .glb models to finish loading
     await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
+      () => {
+        const state = window.__GAME_DEBUG__?.getState();
+        return state?.["loading"] === false && state["modelsReady"] === true;
+      },
       undefined,
-      { timeout: 15_000 },
+      { timeout: 30_000 },
     );
+    await expect(page.locator('[data-overlay="loading"]')).toBeHidden();
     const loadedModels = await page.evaluate(() =>
       Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
     );

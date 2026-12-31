@@ -508,7 +508,43 @@ const MUSIC_CLIP_BY_STATE: Readonly<Record<Exclude<MusicIntensityState, "silent"
   boss: "music-boss",
 };
 
-/** Decode order. Everything up to the vehicles must be ready before a mission starts. */
+/**
+ * Compact Outpost Hub + first-shot audio boot gate decoded ahead of the remaining combat bank so
+ * the loading screen clears quickly while remaining weapon takes & ambience finish in background.
+ */
+const HUB_BOOT_CLIP_IDS = [
+  "ui-focus",
+  "ui-confirm",
+  "ui-back",
+  "ui-terminal-open",
+  "music-hub",
+  "rain-ambience",
+  "ar-shot-1",
+  "ar-shot-2",
+  "shotgun-shot-1",
+  "shotgun-pump-1",
+  "range-target-steel",
+  "footstep-dirt-1",
+  "footstep-concrete-1",
+  "reload-mag-out",
+  "ar-reload-mag-in",
+  "reload-bolt-rack",
+  "weapon-swap",
+  "melee-swing-1",
+  "melee-hit-1",
+  "hit-body-1",
+  "hit-crit-1",
+] as const;
+
+const AVAILABLE_AUDIO_ID_SET: ReadonlySet<string> = new Set(
+  AUDIO_ASSET_LIST.map((asset) => asset.id),
+);
+
+export const HUB_BOOT_AUDIO_IDS: readonly string[] = HUB_BOOT_CLIP_IDS.filter((id) =>
+  AVAILABLE_AUDIO_ID_SET.has(id),
+);
+
+/** Decode order. Hub boot clips decode first, followed by combat takes before scenery/vehicles. */
 const COMBAT_CLIP_PREFIXES: readonly string[] = [
   "ui-",
   "music-hub",
@@ -538,9 +574,25 @@ const COMBAT_CLIP_PREFIXES: readonly string[] = [
   "ambience-",
 ];
 
-export const PRIORITY_AUDIO_IDS: readonly string[] = COMBAT_CLIP_PREFIXES.flatMap((prefix) =>
-  AUDIO_ASSET_LIST.filter((asset) => asset.id.startsWith(prefix)).map((asset) => asset.id),
-);
+export const PRIORITY_AUDIO_IDS: readonly string[] = (() => {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const id of HUB_BOOT_AUDIO_IDS) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  for (const prefix of COMBAT_CLIP_PREFIXES) {
+    for (const asset of AUDIO_ASSET_LIST) {
+      if (asset.id.startsWith(prefix) && !seen.has(asset.id)) {
+        seen.add(asset.id);
+        ordered.push(asset.id);
+      }
+    }
+  }
+  return ordered;
+})();
 
 const FORTIFICATION_RATE_BY_KIND: Readonly<Record<FortificationKind, number>> = {
   "barbed-wire": 1.08,
@@ -891,9 +943,14 @@ export class SludgeSquadAudio {
     this.ensureContext();
   }
 
-  /** True while combat sounds are still on their way. False without audio or once loading ended. */
+  /** True while the compact Outpost Hub boot audio is still on its way. False without audio or once loading ended. */
   isCombatAudioPending(): boolean {
-    return this.preloadStarted && !this.preloadSettled && !this.isCombatAudioReady();
+    return this.preloadStarted && !this.preloadSettled && !this.isHubBootAudioReady();
+  }
+
+  /** True once the compact Outpost Hub + first-shot boot clips have decoded. */
+  isHubBootAudioReady(): boolean {
+    return HUB_BOOT_AUDIO_IDS.every((id) => this.soundBank.hasBuffer(id));
   }
 
   /** True once every sound a mission can need in its first seconds has decoded. */

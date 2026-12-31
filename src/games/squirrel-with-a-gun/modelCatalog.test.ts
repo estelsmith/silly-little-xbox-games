@@ -159,4 +159,81 @@ describe("SquirrelModelCatalog", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("supports autoLoad: false and startProgressiveLoad with concurrency, progress callbacks, and cancellation", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const resolvers: (() => void)[] = [];
+    let inFlight = 0;
+    let peakInFlight = 0;
+
+    const loader: ModelContainerLoader = (_source, targetScene) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          inFlight -= 1;
+          const container = new AssetContainer(targetScene);
+          const box = CreateBox("prog-mesh", { size: 1 }, targetScene);
+          const mat = new StandardMaterial("prog-mat", targetScene);
+          box.material = mat;
+          targetScene.removeMesh(box);
+          targetScene.removeMaterial(mat);
+          container.meshes.push(box);
+          container.materials.push(mat);
+          resolve(container);
+        });
+      });
+    };
+
+    const catalog = new SquirrelModelCatalog(scene, { loader, autoLoad: false });
+    expect(catalog.isReady()).toBe(false);
+    expect(catalog.getLoadedCount()).toBe(0);
+    expect(resolvers).toHaveLength(0);
+
+    const progressEvents: { loaded: number; total: number; id: string; ok: boolean }[] = [];
+    const queue = catalog.startProgressiveLoad(["squirrel", "acorn", "oak-tree", "acorn"], {
+      concurrency: 2,
+      notifyModelsLoaded: false,
+      onProgress: (loaded, total, id, ok) => {
+        progressEvents.push({ loaded, total, id, ok });
+      },
+    });
+
+    expect(catalog.isReady()).toBe(false);
+    expect(resolvers).toHaveLength(2);
+    expect(peakInFlight).toBe(2);
+
+    let drainGuard = 0;
+    while (!queue.isDone() && drainGuard < 20) {
+      drainGuard += 1;
+      while (resolvers.length > 0) {
+        resolvers.shift()?.();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    const completed = await queue.promise;
+    expect(completed).toBe(true);
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(3);
+    expect(catalog.isLoaded("boss-tank")).toBe(false);
+    expect(progressEvents).toHaveLength(3);
+    expect(progressEvents[2]?.loaded).toBe(3);
+    expect(progressEvents[2]?.total).toBe(3);
+
+    // Cancellation stops pending items cleanly
+    const cancelQueue = catalog.startProgressiveLoad(["agent", "trash-bin", "golden-acorn"], {
+      concurrency: 1,
+    });
+    expect(resolvers).toHaveLength(1);
+    cancelQueue.cancel();
+    resolvers.shift()?.();
+    const cancelDone = await cancelQueue.promise;
+    expect(cancelDone).toBe(false);
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

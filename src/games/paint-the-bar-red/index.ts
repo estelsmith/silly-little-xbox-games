@@ -3,6 +3,12 @@ import { Color4 } from "@babylonjs/core/Maths/math.color";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import type { Scene } from "@babylonjs/core/scene";
 import { mountBabylonGame } from "../../shared/babylonHost.ts";
+import {
+  createBabylonStartupSession,
+  nowPerfMs,
+  resolveLoadingInputMode,
+  type BabylonLoadingOverlayOptions,
+} from "../../shared/babylonLoading.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
@@ -33,6 +39,31 @@ const MAX_KILL_FEED_ENTRIES = 4;
 const PAUSE_ROW_COUNT = 5; // 0: resume, 1: restart, 2: launcher, 3: audio-mute, 4: look-sensitivity
 const PAUSE_OPTION_IDS: readonly PauseOptionId[] = ["resume", "restart", "launcher"];
 const LOOK_SENSITIVITY_STEP = 0.25;
+const FIGHTER_SPAWN_CHUNK_SIZE = 6;
+
+const LOADING_OVERLAY_OPTIONS: BabylonLoadingOverlayOptions = {
+  gameId: GAME_ID,
+  eyebrow: "VOXEL MELEE BRAWLER • BIKER BAR",
+  title: "PAINT THE BAR RED",
+  subtitle: "Grab Anything · Break Everything · Survive the Brawl",
+  initialStage: "ENTERING BIKER BAR",
+  initialDetail: "Preparing 3D roadhouse scene...",
+  theme: {
+    background: "radial-gradient(ellipse at 50% 25%, #2b0b0e 0%, #10080a 58%, #070506 100%)",
+    cardBackground: "rgba(20, 10, 12, 0.94)",
+    cardBorder: "rgba(239, 68, 68, 0.55)",
+    accentColor: "#ef4444",
+    barGradient: "linear-gradient(90deg, #991b1b, #ef4444, #f59e0b)",
+    titleColor: "#fff5f5",
+    eyebrowColor: "#f59e0b",
+    subtitleColor: "#fca5a5",
+    stageColor: "#fef2f2",
+    detailColor: "#d6a3a3",
+    keycapBg: "rgba(239, 68, 68, 0.16)",
+    keycapBorder: "rgba(239, 68, 68, 0.5)",
+    titleShadow: "0 4px 24px rgba(239, 68, 68, 0.45)",
+  },
+};
 
 export const MATCHED_SHOT_IDS = [
   "shot-01-biker-bar-brawl",
@@ -51,6 +82,8 @@ export interface MountPaintTheBarRedOptions {
   readonly modelLoader?: ModelContainerLoader;
   readonly storage?: StorageLike | null;
   readonly startInMenu?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
 }
 
 interface SpatialAudioHost {
@@ -93,12 +126,6 @@ function isMatchedShotId(value: unknown): value is MatchedShotId {
   return typeof value === "string" && (MATCHED_SHOT_IDS as readonly string[]).includes(value);
 }
 
-function nowMs(): number {
-  return typeof performance !== "undefined" && typeof performance.now === "function"
-    ? performance.now()
-    : Date.now();
-}
-
 function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
   if (typeof document === "undefined") {
     return;
@@ -122,10 +149,26 @@ export function mountPaintTheBarRed(
     clearColor: new Color4(0.08, 0.06, 0.06, 1),
     engineFactory: options.engineFactory,
     setup({ scene, canvas, fittedWidth, fittedHeight }) {
+      let returnedToLauncher = false;
+      const startup = createBabylonStartupSession({
+        scene,
+        container,
+        overlay: {
+          ...LOADING_OVERLAY_OPTIONS,
+          initialWidth: fittedWidth,
+          initialHeight: fittedHeight,
+          visibleInitially: true,
+        },
+        progressiveLoading: options.progressiveLoading,
+        yieldFrame: options.yieldFrame,
+        isContextCancelled: () => returnedToLauncher,
+      });
       const sim = new BrawlSimulation(options.startInMenu ?? true, options.storage);
       const renderer = new BarWorldRenderer(scene, sim, {
         ...(options.modelLoader ? { modelLoader: options.modelLoader } : {}),
+        deferBuild: startup.progressive,
       });
+      startup.mute(renderer.getCamera());
       const sound = new BarSoundEngine(context.getAudioContext);
       preloadSoundHost(sound);
 
@@ -139,7 +182,6 @@ export function mountPaintTheBarRed(
         typeof document !== "undefined" && document.pointerLockElement === canvas;
       let intentionalPointerUnlock = false;
       let pointerLockBlocked = false;
-      let returnedToLauncher = false;
       let lastKillFeedRevision = sim.worldRevision;
       const killFeed: string[] = [];
 
@@ -148,27 +190,19 @@ export function mountPaintTheBarRed(
       let lastRenderMs = 0;
       let renderStartMs = 0;
       const beforeRenderObserver: Observer<Scene> = scene.onBeforeRenderObservable.add(() => {
-        renderStartMs = nowMs();
+        renderStartMs = nowPerfMs();
       });
       const afterRenderObserver: Observer<Scene> = scene.onAfterRenderObservable.add(() => {
         if (renderStartMs > 0) {
-          lastRenderMs = Math.max(0, nowMs() - renderStartMs);
+          lastRenderMs = Math.max(0, nowPerfMs() - renderStartMs);
         }
       });
 
       const isPointerLocked = (): boolean =>
         typeof document !== "undefined" && document.pointerLockElement === canvas;
 
-      const isXboxControlsActive = (): boolean => {
-        if (debugInputModeOverride !== null) {
-          return debugInputModeOverride === "xbox";
-        }
-        const activeBinding = context.input.getLastActiveBinding?.();
-        if (activeBinding) {
-          return activeBinding.kind === "gamepad";
-        }
-        return context.input.getSnapshot().gamepadConnected;
-      };
+      const isXboxControlsActive = (): boolean =>
+        resolveLoadingInputMode(context.input, debugInputModeOverride) === "xbox";
 
       const releasePointerLock = (): void => {
         if (isPointerLocked()) {
@@ -178,7 +212,7 @@ export function mountPaintTheBarRed(
       };
 
       const requestCanvasPointerLock = (): void => {
-        if (sim.mode !== "playing" || debugPanelOpen) {
+        if (startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
           return;
         }
         if (
@@ -217,6 +251,7 @@ export function mountPaintTheBarRed(
           return;
         }
         returnedToLauncher = true;
+        startup.abort();
         releasePointerLock();
         context.returnToLauncher();
       };
@@ -434,15 +469,18 @@ export function mountPaintTheBarRed(
 
       const hud = new BarHud(container, {
         onSelectMenuOption: (option) => {
+          if (startup.isLoading()) return;
           sound.unlock();
           sim.activateMenuOption(option);
           flushPendingAndSync(0);
         },
         onHoverMenuOption: (index) => {
+          if (startup.isLoading()) return;
           sim.setMenuSelectedIndex(index);
           flushPendingAndSync(0);
         },
         onSelectLevel: (levelId) => {
+          if (startup.isLoading()) return;
           sound.unlock();
           const prevLevel = sim.levelId;
           sim.selectLevel(levelId, true);
@@ -452,11 +490,13 @@ export function mountPaintTheBarRed(
           flushPendingAndSync(0);
         },
         onSelectPauseOption: (option) => {
+          if (startup.isLoading()) return;
           sound.unlock();
           sim.activatePauseOption(option);
           flushPendingAndSync(0);
         },
         onHoverPauseOption: (index) => {
+          if (startup.isLoading()) return;
           const clamped = Math.max(0, Math.min(PAUSE_ROW_COUNT - 1, index));
           if (clamped !== pauseFocusIndex) {
             pauseFocusIndex = clamped;
@@ -469,28 +509,34 @@ export function mountPaintTheBarRed(
           flushPendingAndSync(0);
         },
         onToggleMute: () => {
+          if (startup.isLoading()) return;
           toggleAudioMute();
         },
         onChangeSensitivity: (next) => {
+          if (startup.isLoading()) return;
           sound.unlock();
           setLookSensitivityValue(next);
         },
         onSelectEndOption: (option) => {
+          if (startup.isLoading()) return;
           sound.unlock();
           sim.activateEndOption(option);
           flushPendingAndSync(0);
         },
         onHoverEndOption: (index) => {
+          if (startup.isLoading()) return;
           sim.setEndSelectedIndex(index);
           flushPendingAndSync(0);
         },
         onPointerLockMouseDown: () => {
+          if (startup.isLoading()) return;
           sound.unlock();
           sim.attackLockUntilRelease = true;
           sim.isChargingAttack = false;
           sim.heavyChargeSec = 0;
         },
         onPointerLockRequest: () => {
+          if (startup.isLoading()) return;
           sound.unlock();
           requestCanvasPointerLock();
         },
@@ -524,6 +570,9 @@ export function mountPaintTheBarRed(
       };
 
       const flushPendingAndSync = (dtSeconds = 0, extraEvents: readonly SimEvent[] = []): void => {
+        if (startup.isLoading()) {
+          return;
+        }
         if (sim.returnToLauncherRequested) {
           triggerReturnToLauncher();
           return;
@@ -639,7 +688,7 @@ export function mountPaintTheBarRed(
       };
 
       const handleCanvasMouseDown = (event: MouseEvent): void => {
-        if (event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
+        if (startup.isLoading() || event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
           return;
         }
         sound.unlock();
@@ -656,7 +705,7 @@ export function mountPaintTheBarRed(
       };
 
       const handleCanvasClick = (): void => {
-        if (sim.mode !== "playing" || debugPanelOpen) {
+        if (startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
           return;
         }
         sound.unlock();
@@ -692,7 +741,12 @@ export function mountPaintTheBarRed(
       };
 
       const handleDocumentMouseMove = (event: MouseEvent): void => {
-        if (sim.mode !== "playing" || sim.isSimulationFrozen() || debugPanelOpen) {
+        if (
+          startup.isLoading() ||
+          sim.mode !== "playing" ||
+          sim.isSimulationFrozen() ||
+          debugPanelOpen
+        ) {
           return;
         }
         if (isPointerLocked()) {
@@ -711,7 +765,23 @@ export function mountPaintTheBarRed(
       }
 
       const stepFrame = (dtSeconds: number): void => {
-        const t0 = nowMs();
+        const t0 = nowPerfMs();
+        if (
+          startup.tickLoading(context.input, {
+            debugPaused: debugPanelOpen || sim.debugPanelPaused,
+            debugInputModeOverride,
+            onCancel: triggerReturnToLauncher,
+          })
+        ) {
+          lastSimMs = Math.max(0, nowPerfMs() - t0);
+          return;
+        }
+        if (startup.consumePostLoadGuard()) {
+          const renderDt = sim.mode === "paused" || sim.isSimulationFrozen() ? 0 : dtSeconds;
+          flushPendingAndSync(renderDt);
+          lastSimMs = Math.max(0, nowPerfMs() - t0);
+          return;
+        }
         const snap = context.input.getSnapshot();
         if (
           snap.justPressed.confirm ||
@@ -730,7 +800,7 @@ export function mountPaintTheBarRed(
         }
         const renderDt = sim.mode === "paused" || sim.isSimulationFrozen() ? 0 : dtSeconds;
         flushPendingAndSync(renderDt);
-        lastSimMs = Math.max(0, nowMs() - t0);
+        lastSimMs = Math.max(0, nowPerfMs() - t0);
       };
 
       const setDebugPanelPaused = (paused: boolean): void => {
@@ -1519,6 +1589,13 @@ export function mountPaintTheBarRed(
             } else {
               debugInputModeOverride = null;
             }
+            if (startup.isLoading()) {
+              startup.tickLoading(context.input, {
+                debugPaused: true,
+                debugInputModeOverride,
+                onCancel: triggerReturnToLauncher,
+              });
+            }
             updateHudNow();
           },
           setDebugPanelPaused: (paused: unknown) => {
@@ -1563,6 +1640,7 @@ export function mountPaintTheBarRed(
         getState: () => {
           const snapshot = sim.getStateSnapshot();
           const stats = renderer.getStats();
+          const coldLoadMs = startup.getColdLoadMs();
           return {
             runtime: "babylon",
             levelId: snapshot.levelId,
@@ -1601,9 +1679,12 @@ export function mountPaintTheBarRed(
             combo: snapshot.combo,
             maxCombo: snapshot.maxCombo,
             bloodSplatterCount: snapshot.bloodSplatterCount,
+            loading: startup.isLoading(),
+            loadingProgress: Number(startup.getProgress().toFixed(3)),
+            coldLoadMs: coldLoadMs === null ? null : Number(coldLoadMs.toFixed(1)),
             loadedModels: stats.loadedModels,
             totalModels: stats.totalModels,
-            modelsReady: stats.modelsReady,
+            modelsReady: !startup.isLoading() && stats.modelsReady,
             activeBloodVoxels: stats.activeBloodVoxels,
             activeBloodDecals: stats.activeBloodDecals,
             activeLights: stats.activeLights,
@@ -1616,8 +1697,166 @@ export function mountPaintTheBarRed(
         },
       });
 
-      // Initial render & HUD sync
-      flushPendingAndSync(0);
+      const runProgressiveStartup = async (): Promise<void> => {
+        try {
+          // Stage 0 (0% -> 8%): Yield 1 frame so Frame 0 paints the opaque overlay in < 16ms,
+          // then start active-level 19-GLB concurrent fetch in parallel with scene construction.
+          startup.setProgress(0.02, "ENTERING BIKER BAR", "Preparing 3D roadhouse scene...");
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          const totalModels = renderer.getTotalModelCount();
+          let latestLoadedModels = renderer.getLoadedModelCount();
+          let inModelStage = false;
+          const modelQueue = renderer.startInitialModelLoad({
+            concurrency: 6,
+            onProgress: (loaded, total) => {
+              latestLoadedModels = loaded;
+              if (inModelStage && !startup.isCancelled()) {
+                const ratio = total > 0 ? loaded / total : 1;
+                startup.setProgress(
+                  0.62 + ratio * 0.2,
+                  "STOCKING WEAPONS & PROPS",
+                  `Loading 3D models (${String(loaded)}/${String(total)})...`,
+                );
+              }
+            },
+          });
+          startup.trackQueue(modelQueue);
+          startup.setProgress(0.08, "ENTERING BIKER BAR", "Initializing renderer & lighting...");
+
+          // Stage 1 (8% -> 30%): Yielded builds of DefaultRenderingPipeline, 1024px PCF ShadowGenerator,
+          // procedural RawCubeTexture IBL, VoxelFighterSharedAssets, and 4 VFX DynamicTextures.
+          renderer.initPostProcessAndShadows();
+          startup.setProgress(
+            0.15,
+            "BUILDING LIGHTING",
+            "Configuring ACES tone mapping & PCF shadows...",
+          );
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          renderer.initLightingAndFighterAssets();
+          startup.setProgress(
+            0.22,
+            "BUILDING LIGHTING",
+            "Generating cubemap reflections & fighter rigs...",
+          );
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          renderer.initVfxDynamicTextures();
+          startup.setProgress(
+            0.3,
+            "PREPARING VFX",
+            "Compiling blood splatter & plasma textures...",
+          );
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          // Stage 2 (30% -> 62%): Build Biker Bar architecture -> yield -> spawn 22-24 VoxelFighterRigs
+          // in chunks of 6 per yielded frame.
+          renderer.buildInitialLevelEnvironment();
+          startup.setProgress(
+            0.42,
+            "CONSTRUCTING BAR",
+            "Assembling timber rafters, tables & mezzanine...",
+          );
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          const totalPatrons = sim.patrons.length;
+          let spawned = 0;
+          while (spawned < totalPatrons) {
+            spawned = renderer.spawnFightersBatch(spawned, FIGHTER_SPAWN_CHUNK_SIZE);
+            const ratio = totalPatrons > 0 ? spawned / totalPatrons : 1;
+            startup.setProgress(
+              0.42 + ratio * 0.18,
+              "SEATING PATRONS",
+              `Spawning voxel brawlers (${String(spawned)}/${String(totalPatrons)})...`,
+            );
+            await startup.yielder.yieldFrame();
+            if (startup.isCancelled()) {
+              return;
+            }
+          }
+
+          renderer.finalizeInitialEntities();
+          startup.setProgress(
+            0.62,
+            "STOCKING WEAPONS & PROPS",
+            `Loading 3D models (${String(latestLoadedModels)}/${String(totalModels)})...`,
+          );
+
+          // Stage 3 (62% -> 84%): Await active-level 19 GLBs -> upgradeLoadedModels(false)
+          inModelStage = true;
+          const completed = await modelQueue.promise;
+          startup.untrackQueue(modelQueue);
+          if (!completed || startup.isCancelled()) {
+            return;
+          }
+          inModelStage = false;
+          startup.setProgress(
+            0.82,
+            "STOCKING WEAPONS & PROPS",
+            "Mounting compiled 3D weapons & props...",
+          );
+          renderer.upgradeLoadedModels(false);
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          // Stage 4 (84% -> 100%): Restore render state -> prewarm FX light shaders + wide-FOV
+          // camera warmup pass -> flushPendingAndSync(0) + yield 1 frame -> reveal!
+          startup.setProgress(
+            0.88,
+            "WARMING SHADERS",
+            "Pre-compiling combat & lighting shaders...",
+          );
+          startup.restoreRenderMute();
+          renderer.runStartupShaderWarmup(sim.getStateSnapshot());
+          startup.setProgress(0.96, "WARMING SHADERS", "Finalizing first frame...");
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          startup.setProgress(1, "READY", "Opening the Biker Bar...");
+          startup.finish();
+          flushPendingAndSync(0);
+        } catch {
+          startup.restoreRenderMute();
+          if (startup.isCancelled()) {
+            return;
+          }
+          renderer.ensureFallbackBuildComplete();
+          startup.finish();
+          flushPendingAndSync(0);
+        }
+      };
+
+      if (startup.progressive) {
+        startup.tickLoading(context.input, {
+          debugPaused: true,
+          debugInputModeOverride,
+          onCancel: triggerReturnToLauncher,
+        });
+        void runProgressiveStartup();
+      } else {
+        // Initial synchronous render & HUD sync (headless NullEngine / non-progressive mode)
+        flushPendingAndSync(0);
+      }
 
       return {
         onUpdate(dtSeconds: number): void {
@@ -1625,8 +1864,10 @@ export function mountPaintTheBarRed(
         },
         onResize(width: number, height: number): void {
           hud.resize(width, height);
+          startup.resize(width, height);
         },
         onDispose(): void {
+          startup.dispose();
           sim.debugPanelPaused = false;
           debugPanelOpen = false;
           scene.onBeforeRenderObservable.remove(beforeRenderObserver);

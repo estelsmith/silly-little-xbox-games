@@ -423,9 +423,13 @@ describe("mountScheduleOne headless NullEngine integration", () => {
     const initialState = debug.getState();
     expect(initialState?.["runtime"]).toBe("babylon");
     expect(initialState?.["mode"]).toBe("title");
+    expect(initialState?.["loading"]).toBe(false);
+    expect(initialState?.["loadingProgress"]).toBe(1);
+    expect(initialState?.["coldLoadMs"]).toBeNull();
     expect(initialState?.["totalModels"]).toBe(SCHEDULE_ONE_MODEL_IDS.length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
+    expect(rawContainer.findOne((el) => el.dataset["overlay"] === "loading")).toBeNull();
 
     // Step title orbit camera
     debug.invoke("stepFrame");
@@ -1075,5 +1079,292 @@ describe("mountScheduleOne headless NullEngine integration", () => {
     deferred.reject?.(new Error("pointer lock rejected after unmount"));
     await Promise.resolve();
     await Promise.resolve();
+  });
+
+  it("runs staged progressiveLoading lifecycle, mutes/restores render pass, enforces post-load guard & idempotent deferBuild", async () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const { loader } = createMockModelLoader();
+    const worldBuildSpy = vi.spyOn(ScheduleOneWorldBuilder.prototype, "build");
+
+    const frameResolvers: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        frameResolvers.push(resolve);
+      });
+    const flushOneYield = async (): Promise<void> => {
+      const next = frameResolvers.shift();
+      next?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+
+    const handle = mountScheduleOne(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: loader,
+        storage: createMemoryStorage(),
+        startInMenu: true,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    // Synchronously after mount: overlay visible, debug registered, deferBuild active
+    const overlayEl = rawContainer.findOne((el) => el.dataset["overlay"] === "loading");
+    expect(overlayEl).not.toBeNull();
+    expect(overlayEl?.style["display"]).toBe("flex");
+
+    const stateAtFrame0 = debug.getState();
+    expect(stateAtFrame0?.["loading"]).toBe(true);
+    expect(stateAtFrame0?.["modelsReady"]).toBe(false);
+    expect(stateAtFrame0?.["coldLoadMs"]).toBeNull();
+    expect(Number(stateAtFrame0?.["activeLights"])).toBeLessThanOrEqual(4);
+    expect((stateAtFrame0?.["entities"] as { potCount: number }).potCount).toBe(0);
+    expect(worldBuildSpy).not.toHaveBeenCalled();
+
+    // Confirm / canvas click / HUD button clicks / wheel ignored while loading
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("title");
+
+    rawContainer.findOne((el) => el.dataset["titleOption"] === "0")?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("title");
+
+    const canvas = rawContainer.findOne((el) => el.tagName === "CANVAS");
+    canvas?.dispatch("mousedown", { button: 0 });
+    canvas?.dispatch("click");
+    expect(canvas?.requestPointerLock).not.toHaveBeenCalled();
+
+    // Input mode switches loading hint between Xbox B and keyboard Esc
+    debug.getActive()?.actions?.["setInputMode"]?.("xbox");
+    const hintsEl = overlayEl?.findOne((el) => el.dataset["loadingField"] === "hints");
+    expect(hintsEl?.findOne((el) => el.dataset["xboxGlyph"] === "B")).not.toBeNull();
+    debug.getActive()?.actions?.["setInputMode"]?.("keyboard");
+    expect(hintsEl?.textContent).toContain("Esc");
+
+    // Step through Stage 0 -> Stage 1 -> Stage 2 -> Stage 3 -> reveal
+    for (let step = 0; step < 8 && debug.getState()?.["loading"] === true; step += 1) {
+      await flushOneYield();
+    }
+
+    const readyState = debug.getState();
+    expect(readyState?.["loading"]).toBe(false);
+    expect(readyState?.["loadingProgress"]).toBe(1);
+    expect(readyState?.["modelsReady"]).toBe(true);
+    expect(readyState?.["loadedModels"]).toBe(SCHEDULE_ONE_MODEL_IDS.length);
+    expect(typeof readyState?.["coldLoadMs"]).toBe("number");
+    expect(Number(readyState?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+    expect(Number(readyState?.["activeLights"])).toBeLessThanOrEqual(4);
+    expect((readyState?.["entities"] as { potCount: number }).potCount).toBeGreaterThan(0);
+    expect(overlayEl?.style["display"]).toBe("none");
+    expect(worldBuildSpy).toHaveBeenCalledTimes(1);
+
+    // Exact title camera FOV restored after 2-pass wide-FOV shader warmup
+    const camAfterWarmup = readyState?.["camera"] as { fov: number };
+    expect(camAfterWarmup.fov).toBeCloseTo(0.94, 2);
+
+    // Post-load input guard suppresses Frame 1 & Frame 2 confirm presses, allows Frame 3
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("title");
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("title");
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    worldBuildSpy.mockRestore();
+    handle.dispose();
+  });
+
+  it("aborts to launcher on cancel/pause while loading, halts startup & model queue before dispose, and cleans up mid-load dispose", async () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const worldBuildSpy = vi.spyOn(ScheduleOneWorldBuilder.prototype, "build");
+    const refreshModelsSpy = vi.spyOn(ScheduleOneWorldBuilder.prototype, "refreshCompiledModels");
+
+    const pendingModelResolvers: (() => void)[] = [];
+    const slowLoader = vi.fn<ModelContainerLoader>(
+      (_source, targetScene) =>
+        new Promise<AssetContainer>((resolve) => {
+          pendingModelResolvers.push(() => {
+            const mesh = new Mesh("slow-s1-mesh", targetScene);
+            resolve({
+              materials: [],
+              meshes: [mesh],
+              instantiateModelsToScene: (nameFn: (n: string) => string) => {
+                const root = new TransformNode(nameFn("Root"), targetScene);
+                return {
+                  rootNodes: [root],
+                  animationGroups: [],
+                  dispose: () => {
+                    root.dispose();
+                  },
+                };
+              },
+              dispose: () => {
+                mesh.dispose();
+              },
+            } as unknown as AssetContainer);
+          });
+        }),
+    );
+
+    const frameResolvers: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        frameResolvers.push(resolve);
+      });
+
+    const handle = mountScheduleOne(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: slowLoader,
+        storage: createMemoryStorage(),
+        startInMenu: true,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(rawContainer.findOne((el) => el.dataset["overlay"] === "loading")).not.toBeNull();
+
+    // Advance past Stage 0 so Stage 1 builds world and launches the 6-wide model queue
+    frameResolvers.shift()?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(worldBuildSpy).toHaveBeenCalledTimes(1);
+    expect(slowLoader).toHaveBeenCalledTimes(6);
+    expect(pendingModelResolvers.length).toBe(6);
+    refreshModelsSpy.mockClear();
+
+    // When debug panel is open, cancel/pause while loading must NOT exit to launcher
+    debug.getActive()?.onPanelOpenChange?.(true);
+    inputCtrl.setJustPressed({ cancel: true });
+    debug.invoke("stepFrame");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Close debug panel: cancel/pause while loading triggers returnToLauncher once and immediately
+    // cancels frameYielder + active model queue BEFORE dispose() is ever called!
+    debug.getActive()?.onPanelOpenChange?.(false);
+    inputCtrl.setJustPressed({ pause: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Settle all in-flight promises BEFORE dispose(): remaining queued models (7..12),
+    // entities3d.build(), refreshCompiledModels(), and reveal MUST NOT execute.
+    for (const resolveFrame of frameResolvers.splice(0)) {
+      resolveFrame();
+    }
+    for (const resolveModel of pendingModelResolvers.splice(0)) {
+      resolveModel();
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(slowLoader).toHaveBeenCalledTimes(6);
+    expect(refreshModelsSpy).not.toHaveBeenCalled();
+    expect((debug.getState()?.["entities"] as { potCount: number }).potCount).toBe(0);
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+    expect(debug.getState()?.["coldLoadMs"]).toBeNull();
+
+    handle.dispose();
+    expect(debug.getActive()).toBeNull();
+    expect(rawContainer.findOne((el) => el.dataset["overlay"] === "loading")).toBeNull();
+
+    // Resolving any lingering promises AFTER dispose must not throw
+    for (const resolveFrame of frameResolvers) {
+      resolveFrame();
+    }
+    for (const resolveModel of pendingModelResolvers) {
+      resolveModel();
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+
+    worldBuildSpy.mockRestore();
+    refreshModelsSpy.mockRestore();
+  });
+
+  it("halts Stage 0 startup immediately on mid-load cancel before world build or model queue start", async () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const worldBuildSpy = vi.spyOn(ScheduleOneWorldBuilder.prototype, "build");
+    const slowLoader = vi.fn<ModelContainerLoader>(() => new Promise<AssetContainer>(() => {}));
+
+    const frameResolvers: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        frameResolvers.push(resolve);
+      });
+
+    const handle = mountScheduleOne(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: slowLoader,
+        storage: createMemoryStorage(),
+        startInMenu: true,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    // Cancel immediately on Frame 0 before Stage 0 yield resolves
+    inputCtrl.setJustPressed({ cancel: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Flushing queued frame resolvers before dispose() must NOT start Stage 1 or model loading
+    for (const resolveFrame of frameResolvers.splice(0)) {
+      resolveFrame();
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(worldBuildSpy).not.toHaveBeenCalled();
+    expect(slowLoader).not.toHaveBeenCalled();
+    expect(debug.getState()?.["loading"]).toBe(true);
+
+    worldBuildSpy.mockRestore();
+    handle.dispose();
   });
 });

@@ -1,6 +1,7 @@
 import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { mountBabylonGame } from "../../shared/babylonHost.ts";
+import { nowPerfMs } from "../../shared/babylonLoading.ts";
 import { isXboxHostApp } from "../../shared/hostBridge.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
@@ -27,7 +28,7 @@ export function mountSludgeSquad(
   context: CustomGameContext,
   options: MountSludgeSquadOptions = {},
 ): GameRuntimeHandle {
-  const mountStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const mountStartMs = nowPerfMs();
   const xboxHost = isXboxHostApp();
 
   return mountBabylonGame(container, context, {

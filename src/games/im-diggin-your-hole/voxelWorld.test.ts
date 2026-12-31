@@ -240,6 +240,37 @@ describe("VoxelWorld & Surface Nets", () => {
 
     // markAllChunksDirty marks all 63 chunks for full WebGL context-restore rebuild
     world.markAllChunksDirty();
+    expect(world.hasDirtyChunks()).toBe(true);
     expect(world.consumeDirtyChunks().length).toBe(63);
+    expect(world.hasDirtyChunks()).toBe(false);
+  });
+
+  it("supports batched consumeDirtyChunks(maxCount) and accurate hasDirtyChunks() tracking", () => {
+    const world = new VoxelWorld();
+    expect(world.hasDirtyChunks()).toBe(true);
+
+    // Zero / negative maxCount consumes nothing and preserves dirty state
+    expect(world.consumeDirtyChunks(0)).toEqual([]);
+    expect(world.consumeDirtyChunks(-4)).toEqual([]);
+    expect(world.hasDirtyChunks()).toBe(true);
+
+    // Drain all 63 chunks in batches of 9 (7 batches)
+    const seen = new Set<number>();
+    let batches = 0;
+    while (world.hasDirtyChunks()) {
+      const batch = world.consumeDirtyChunks(9);
+      expect(batch.length).toBeGreaterThan(0);
+      expect(batch.length).toBeLessThanOrEqual(9);
+      for (const idx of batch) {
+        expect(seen.has(idx)).toBe(false);
+        seen.add(idx);
+      }
+      batches += 1;
+    }
+
+    expect(batches).toBe(7);
+    expect(seen.size).toBe(63);
+    expect(world.hasDirtyChunks()).toBe(false);
+    expect(world.consumeDirtyChunks(9)).toEqual([]);
   });
 });

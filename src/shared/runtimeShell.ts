@@ -57,6 +57,7 @@ export class GameRuntimeShell {
   private readonly loadedExcaliburScenes = new Set<string>();
   private readonly pendingExcaliburLoads = new Map<string, Promise<void>>();
   private activeCustomGame: ActiveCustomGame | null = null;
+  private disposePendingShellBackdrop: (() => void) | null = null;
   private excaliburSuspended = false;
   private launchGeneration = 0;
   private sceneTransitionQueue: Promise<void> | null = null;
@@ -306,6 +307,149 @@ export class GameRuntimeShell {
     return this.hostContainer;
   }
 
+  private attachShellLoadingBackdrop(
+    mountRoot: HTMLElement,
+    game: CustomGameModule,
+  ): (() => void) | null {
+    if (typeof mountRoot.appendChild !== "function" || !("classList" in mountRoot)) {
+      return null;
+    }
+    const ownerDoc = (mountRoot as Partial<HTMLElement>).ownerDocument;
+    if (!ownerDoc || typeof Reflect.get(ownerDoc, "createElement") !== "function") {
+      return null;
+    }
+
+    const backdrop = ownerDoc.createElement("div");
+    backdrop.className = "shell-loading-backdrop";
+    backdrop.dataset["shellLoading"] = "true";
+    backdrop.dataset["shellLoadingGameId"] = game.id;
+    backdrop.style.position = "absolute";
+    backdrop.style.inset = "0";
+    backdrop.style.zIndex = "2";
+    backdrop.style.pointerEvents = "auto";
+
+    const styleEl = ownerDoc.createElement("style");
+    styleEl.textContent = [
+      `@keyframes shell-loading-shimmer {`,
+      `  0% { transform: translateX(-100%); }`,
+      `  100% { transform: translateX(260%); }`,
+      `}`,
+      `.shell-loading-backdrop[data-shell-loading="true"] {`,
+      `  background: radial-gradient(ellipse at 50% 24%, #0e241a 0%, #0c0f14 68%);`,
+      `  display: flex;`,
+      `  align-items: center;`,
+      `  justify-content: center;`,
+      `  padding: 40px;`,
+      `  box-sizing: border-box;`,
+      `  user-select: none;`,
+      `  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;`,
+      `}`,
+      `.shell-loading-backdrop .shell-loading-card {`,
+      `  width: min(720px, 90%);`,
+      `  padding: 40px 48px;`,
+      `  border-radius: 16px;`,
+      `  background: rgba(12, 18, 24, 0.94);`,
+      `  border: 2px solid rgba(16, 185, 129, 0.48);`,
+      `  border-top: 4px solid #10b981;`,
+      `  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.58);`,
+      `  display: flex;`,
+      `  flex-direction: column;`,
+      `  align-items: center;`,
+      `  text-align: center;`,
+      `  box-sizing: border-box;`,
+      `}`,
+      `.shell-loading-backdrop .shell-loading-eyebrow {`,
+      `  font-size: 14px;`,
+      `  font-weight: 800;`,
+      `  letter-spacing: 0.24em;`,
+      `  text-transform: uppercase;`,
+      `  color: #34d399;`,
+      `  margin-bottom: 12px;`,
+      `}`,
+      `.shell-loading-backdrop .shell-loading-title {`,
+      `  font-size: 46px;`,
+      `  font-weight: 900;`,
+      `  letter-spacing: 0.06em;`,
+      `  line-height: 1.08;`,
+      `  text-transform: uppercase;`,
+      `  color: #f8fafc;`,
+      `  text-shadow: 0 4px 20px rgba(16, 185, 129, 0.32);`,
+      `  margin: 0;`,
+      `}`,
+      `.shell-loading-backdrop .shell-loading-track {`,
+      `  width: 100%;`,
+      `  height: 12px;`,
+      `  margin-top: 28px;`,
+      `  border-radius: 999px;`,
+      `  background: rgba(255, 255, 255, 0.08);`,
+      `  border: 1px solid rgba(255, 255, 255, 0.12);`,
+      `  overflow: hidden;`,
+      `}`,
+      `.shell-loading-backdrop .shell-loading-bar {`,
+      `  width: 42%;`,
+      `  height: 100%;`,
+      `  border-radius: 999px;`,
+      `  background: linear-gradient(90deg, #059669, #10b981, #34d399);`,
+      `  will-change: transform;`,
+      `  animation: shell-loading-shimmer 1.35s ease-in-out infinite;`,
+      `}`,
+      `.shell-loading-backdrop .shell-loading-status {`,
+      `  margin-top: 16px;`,
+      `  font-size: 16px;`,
+      `  font-weight: 600;`,
+      `  color: #cbd5e1;`,
+      `}`,
+    ].join("\n");
+    backdrop.appendChild(styleEl);
+
+    const card = ownerDoc.createElement("div");
+    card.className = "shell-loading-card";
+    backdrop.appendChild(card);
+
+    const eyebrow = ownerDoc.createElement("div");
+    eyebrow.className = "shell-loading-eyebrow";
+    eyebrow.textContent = "LAUNCHING 3D GAME";
+    card.appendChild(eyebrow);
+
+    const title = ownerDoc.createElement("div");
+    title.className = "shell-loading-title";
+    title.textContent = game.title.toUpperCase();
+    card.appendChild(title);
+
+    const track = ownerDoc.createElement("div");
+    track.className = "shell-loading-track";
+    card.appendChild(track);
+
+    const bar = ownerDoc.createElement("div");
+    bar.className = "shell-loading-bar";
+    track.appendChild(bar);
+
+    const status = ownerDoc.createElement("div");
+    status.className = "shell-loading-status";
+    status.textContent = "Loading game modules...";
+    card.appendChild(status);
+
+    mountRoot.appendChild(backdrop);
+
+    let disposed = false;
+    const disposeBackdrop = (): void => {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      if (this.disposePendingShellBackdrop === disposeBackdrop) {
+        this.disposePendingShellBackdrop = null;
+      }
+      if (typeof backdrop.remove === "function") {
+        backdrop.remove();
+      } else {
+        backdrop.parentNode?.removeChild(backdrop);
+      }
+    };
+    this.disposePendingShellBackdrop = disposeBackdrop;
+    return disposeBackdrop;
+  }
+
   private async launchCustomGame(game: CustomGameModule, generation: number): Promise<void> {
     this.disposeActiveCustomGame();
 
@@ -325,12 +469,14 @@ export class GameRuntimeShell {
 
     const mountRoot = this.createCustomMountRoot();
     this.hostContainer.style.display = "flex";
+    const disposeBackdrop = this.attachShellLoadingBackdrop(mountRoot, game);
     const customContext = this.createCustomGameContext(generation);
 
     let handle: GameRuntimeHandle;
     try {
       handle = await game.mount(mountRoot, customContext);
     } catch (error) {
+      disposeBackdrop?.();
       if (mountRoot !== this.hostContainer && typeof mountRoot.remove === "function") {
         mountRoot.remove();
       }
@@ -347,6 +493,8 @@ export class GameRuntimeShell {
       throw error;
     }
 
+    disposeBackdrop?.();
+
     if (generation !== this.launchGeneration) {
       handle.dispose();
       if (mountRoot !== this.hostContainer && typeof mountRoot.remove === "function") {
@@ -361,6 +509,10 @@ export class GameRuntimeShell {
   }
 
   private disposeActiveCustomGame(): void {
+    const pendingBackdrop = this.disposePendingShellBackdrop;
+    this.disposePendingShellBackdrop = null;
+    pendingBackdrop?.();
+
     const active = this.activeCustomGame;
     this.activeCustomGame = null;
     if (active) {

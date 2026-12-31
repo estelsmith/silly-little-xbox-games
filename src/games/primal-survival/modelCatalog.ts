@@ -3,6 +3,7 @@ import type { Material } from "@babylonjs/core/Materials/material";
 import type { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { Scene } from "@babylonjs/core/scene";
+import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
   createManagedModelAsset,
   type CompiledModelAsset,
@@ -377,7 +378,7 @@ export class PrimalModelCatalog {
   private readonly onAllLoaded: (() => void) | undefined;
   private readonly skipNetworkLoad: boolean;
   private activeLoadPromise: Promise<boolean> | null = null;
-  private activeQueue: PrimalModelId[] = [];
+  private activeQueueHandle: ConcurrentQueueHandle<PrimalModelId> | null = null;
   private allLoadedNotified = false;
   private disposed = false;
   private ready = false;
@@ -441,11 +442,7 @@ export class PrimalModelCatalog {
     if (this.isInactive() || this.loadedIds.has(id)) {
       return;
     }
-    const idx = this.activeQueue.indexOf(id);
-    if (idx > 0) {
-      this.activeQueue.splice(idx, 1);
-      this.activeQueue.unshift(id);
-    }
+    this.activeQueueHandle?.prioritize(id);
   }
 
   isLoaded(id: PrimalModelId): boolean {
@@ -595,41 +592,26 @@ export class PrimalModelCatalog {
     }
 
     if (options.concurrency !== undefined) {
-      const rawConcurrency = options.concurrency;
-      const workerCount = Math.min(
-        pendingIds.length,
-        Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : 6,
-      );
-      this.activeQueue = [...pendingIds];
-
-      const runWorker = async (): Promise<void> => {
-        while (!this.isInactive()) {
-          const id = this.activeQueue.shift();
-          if (!id) {
-            return;
-          }
-          const ok = await this.loadSingleModel(id);
-          if (this.isInactive()) {
-            return;
-          }
+      const handle = runConcurrentQueue(pendingIds, (id) => this.loadSingleModel(id), {
+        concurrency: options.concurrency,
+        alreadyLoaded: completed,
+        totalCount: total,
+        isInactive: () => this.isInactive(),
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+        onItemLoaded: (_loaded, itemTotal, id, ok) => {
           if (ok) {
             completed += 1;
-            options.onModelLoaded?.(completed, total, id);
+            options.onModelLoaded?.(completed, itemTotal, id);
           }
-          if (options.yieldFrame && this.activeQueue.length > 0) {
-            await options.yieldFrame();
-          }
-        }
-      };
-
-      const workers: Promise<void>[] = [];
-      for (let i = 0; i < workerCount; i += 1) {
-        workers.push(runWorker());
+        },
+      });
+      this.activeQueueHandle = handle;
+      const finished = await handle.promise;
+      if (this.activeQueueHandle === handle) {
+        this.activeQueueHandle = null;
       }
-      await Promise.all(workers);
-      this.activeQueue = [];
 
-      if (this.isInactive()) {
+      if (!finished || this.isInactive()) {
         return false;
       }
       this.markAllLoadedIfComplete(isFullPass);
@@ -708,31 +690,17 @@ export class PrimalModelCatalog {
       return false;
     }
 
-    let nextIndex = 0;
-    const workerCount = Math.min(MAX_CONCURRENT_MODEL_LOADS, PRIMAL_MODEL_IDS.length);
-
-    const runWorker = async (): Promise<void> => {
-      while (!this.isInactive()) {
-        const index = nextIndex;
-        if (index >= PRIMAL_MODEL_IDS.length) {
-          return;
-        }
-        nextIndex = index + 1;
-        const id = PRIMAL_MODEL_IDS[index];
-        if (!id) {
-          continue;
-        }
-        await this.loadSingleModel(id);
-      }
-    };
-
-    const workers: Promise<void>[] = [];
-    for (let i = 0; i < workerCount; i += 1) {
-      workers.push(runWorker());
+    const handle = runConcurrentQueue(PRIMAL_MODEL_IDS, (id) => this.loadSingleModel(id), {
+      concurrency: MAX_CONCURRENT_MODEL_LOADS,
+      isInactive: () => this.isInactive(),
+    });
+    this.activeQueueHandle = handle;
+    const finished = await handle.promise;
+    if (this.activeQueueHandle === handle) {
+      this.activeQueueHandle = null;
     }
-    await Promise.all(workers);
 
-    if (this.isInactive()) {
+    if (!finished || this.isInactive()) {
       return false;
     }
     this.ready = true;
@@ -745,7 +713,8 @@ export class PrimalModelCatalog {
       return;
     }
     this.disposed = true;
-    this.activeQueue = [];
+    this.activeQueueHandle?.cancel();
+    this.activeQueueHandle = null;
     for (const managed of this.assets.values()) {
       managed.dispose();
     }

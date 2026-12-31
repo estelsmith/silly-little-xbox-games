@@ -1,4 +1,7 @@
+import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DebugRegistry } from "../../shared/debug.ts";
 import {
@@ -7,11 +10,13 @@ import {
   type InputReader,
   type InputSnapshot,
 } from "../../shared/input.ts";
+import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import { GAME_ID, PATRON_SPAWNS } from "./config.ts";
 import { MATCHED_SHOT_IDS, mountPaintTheBarRed } from "./index.ts";
 import { LEVEL_MODEL_IDS } from "./modelCatalog.ts";
 import { BarSoundEngine } from "./sound.ts";
+import { BarWorldRenderer } from "./worldRenderer.ts";
 
 interface MockCanvasHandle {
   readonly canvas: HTMLCanvasElement;
@@ -187,7 +192,10 @@ describe("mountPaintTheBarRed", () => {
     expect(initialState?.["mode"]).toBe("menu");
     expect(initialState?.["aliveCount"]).toBe(PATRON_SPAWNS.length);
     expect(initialState?.["totalModels"]).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    expect(initialState?.["loading"]).toBe(false);
+    expect(initialState?.["loadingProgress"]).toBe(1);
     expect(initialState?.["modelsReady"]).toBe(true);
+    expect(initialState?.["coldLoadMs"]).toBe(0);
     expect(initialState?.["activeLights"]).toBe(4);
 
     // Start run via menu confirm input
@@ -1084,6 +1092,487 @@ describe("mountPaintTheBarRed", () => {
     } finally {
       unlockSpy.mockRestore();
       setMusicStateSpy.mockRestore();
+    }
+  });
+
+  it("runs progressiveLoading lifecycle with muted scene, overlay updates, post-load input guard, and instant menu level switch", async () => {
+    interface RichFakeNode {
+      tagName: string;
+      className: string;
+      classList: { add(): void; remove(): void; toggle(): void; contains(): boolean };
+      dataset: Record<string, string>;
+      style: Record<string, string>;
+      children: RichFakeNode[];
+      parentNode: RichFakeNode | null;
+      textContent: string;
+      width: number;
+      height: number;
+      tabIndex: number;
+      getContext(): null;
+      requestPointerLock: ReturnType<typeof vi.fn>;
+      addEventListener(type: string, fn: (event: unknown) => void): void;
+      removeEventListener(type: string, fn: (event: unknown) => void): void;
+      appendChild(child: RichFakeNode): RichFakeNode;
+      replaceChildren(...nodes: RichFakeNode[]): void;
+      remove(): void;
+      setAttribute(name: string, value: string): void;
+    }
+
+    const createRichNode = (tag: string): RichFakeNode => {
+      const listeners = new Map<string, ((event: unknown) => void)[]>();
+      const node: RichFakeNode = {
+        tagName: tag.toUpperCase(),
+        className: "",
+        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+        dataset: {},
+        style: { width: "", height: "", display: "", touchAction: "", outline: "", cursor: "" },
+        children: [],
+        parentNode: null,
+        textContent: "",
+        width: 0,
+        height: 0,
+        tabIndex: 0,
+        getContext: () => null,
+        requestPointerLock: vi.fn(),
+        addEventListener(type, fn) {
+          const list = listeners.get(type) ?? [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        removeEventListener(type, fn) {
+          const list = listeners.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        appendChild(child) {
+          child.parentNode = node;
+          node.children.push(child);
+          return child;
+        },
+        replaceChildren(...nodes) {
+          for (const c of node.children) {
+            c.parentNode = null;
+          }
+          node.children.length = 0;
+          for (const next of nodes) {
+            node.appendChild(next);
+          }
+        },
+        remove() {
+          if (!node.parentNode) return;
+          const idx = node.parentNode.children.indexOf(node);
+          if (idx >= 0) {
+            node.parentNode.children.splice(idx, 1);
+          }
+          node.parentNode = null;
+        },
+        setAttribute(name, value) {
+          if (name.startsWith("data-")) {
+            const camel = name.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+            node.dataset[camel] = value;
+          }
+        },
+      };
+      return node;
+    };
+
+    const findNode = (
+      root: RichFakeNode,
+      pred: (n: RichFakeNode) => boolean,
+    ): RichFakeNode | null => {
+      if (pred(root)) return root;
+      for (const child of root.children) {
+        const hit = findNode(child, pred);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    const head = createRichNode("head");
+    const containerNode = createRichNode("div");
+    const ownerDoc = {
+      head,
+      createElement: createRichNode,
+      createTextNode: (text: string) => {
+        const n = createRichNode("#text");
+        n.textContent = text;
+        return n;
+      },
+      getElementById: () => null,
+    };
+    Object.assign(containerNode, {
+      clientWidth: 1280,
+      clientHeight: 720,
+      ownerDocument: ownerDoc,
+    });
+
+    const yieldResolvers: Array<() => void> = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        yieldResolvers.push(resolve);
+      });
+
+    const mockLoader: ModelContainerLoader = (_source, targetScene) => {
+      const container = new AssetContainer(targetScene);
+      const mesh = CreateBox("idx-prog-mesh", { size: 0.3 }, targetScene);
+      const mat = new StandardMaterial("idx-prog-mat", targetScene);
+      mesh.material = mat;
+      container.meshes.push(mesh);
+      container.materials.push(mat);
+      targetScene.removeMesh(mesh);
+      return Promise.resolve(container);
+    };
+
+    let createdEngine: NullEngine | null = null;
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+
+    const handle = mountPaintTheBarRed(
+      containerNode as unknown as HTMLElement,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          createdEngine = new NullEngine();
+          return createdEngine;
+        },
+        modelLoader: mockLoader,
+        storage: createMemoryStorage(),
+        startInMenu: true,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    // Debug handle is registered synchronously even while loading
+    expect(debug.getActive()?.gameId).toBe(GAME_ID);
+    const startState = debug.getState();
+    expect(startState?.["loading"]).toBe(true);
+    expect(startState?.["modelsReady"]).toBe(false);
+    expect(startState?.["coldLoadMs"]).toBeNull();
+    expect(Number(startState?.["loadingProgress"])).toBeLessThan(0.2);
+
+    // Scene and camera are muted behind the opaque overlay while loading
+    const babylonScene = (createdEngine as NullEngine | null)?.scenes[0];
+    expect(babylonScene?.shadowsEnabled).toBe(false);
+    expect(babylonScene?.activeCamera?.layerMask).toBe(0);
+
+    const overlayEl = findNode(containerNode, (n) => n.dataset["overlay"] === "loading");
+    expect(overlayEl).not.toBeNull();
+    expect(overlayEl?.style["display"]).not.toBe("none");
+
+    // While loading, confirm input is suppressed and setInputMode("xbox") switches hint glyph
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("menu");
+
+    debug.getActive()?.actions?.["setInputMode"]?.("xbox");
+    const hintsEl = overlayEl
+      ? findNode(overlayEl, (n) => n.dataset["loadingField"] === "hints")
+      : null;
+    expect(
+      hintsEl ? findNode(hintsEl, (n) => n.dataset["xboxGlyph"] === "B") : null,
+    ).not.toBeNull();
+    debug.getActive()?.actions?.["setInputMode"]?.(null);
+
+    // Drain yielded frames until progressive startup completes
+    let guard = 0;
+    while (debug.getState()?.["loading"] === true && guard < 40) {
+      const next = yieldResolvers.shift();
+      if (next) {
+        next();
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      guard += 1;
+    }
+
+    const readyState = debug.getState();
+    expect(readyState?.["loading"]).toBe(false);
+    expect(readyState?.["loadingProgress"]).toBe(1);
+    expect(readyState?.["modelsReady"]).toBe(true);
+    expect(readyState?.["loadedModels"]).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    expect(typeof readyState?.["coldLoadMs"]).toBe("number");
+    expect(Number(readyState?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+    expect(overlayEl?.style["display"]).toBe("none");
+    expect(babylonScene?.shadowsEnabled).toBe(true);
+    expect(babylonScene?.activeCamera?.layerMask).not.toBe(0);
+
+    // 2-frame post-load input guard prevents held/edge confirm from misfiring on Frames 1 & 2
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("menu");
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("menu");
+    // Frame 3 confirm starts the game normally
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Main Menu scenario switching remains synchronous/instant without re-showing loading overlay
+    debug.getActive()?.actions?.["selectLevel"]?.("disco", true);
+    expect(debug.getState()?.["levelId"]).toBe("disco");
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(overlayEl?.style["display"]).toBe("none");
+
+    handle.dispose();
+  });
+
+  it("supports cancel/pause abort to launcher while loading (respecting debugPanelPaused) and safe mid-load dispose", async () => {
+    const yieldResolvers: Array<() => void> = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        yieldResolvers.push(resolve);
+      });
+
+    const pendingModelResolvers: Array<(c: AssetContainer) => void> = [];
+    const slowLoader: ModelContainerLoader = () =>
+      new Promise<AssetContainer>((resolve) => {
+        pendingModelResolvers.push(resolve);
+      });
+
+    // 1. Cancel-to-launcher while loading
+    const debug1 = new DebugRegistry();
+    const returnToLauncher1 = vi.fn();
+    const inputCtrl1 = createControllableInput();
+    const { container: container1 } = createFakeContainer();
+
+    const handle1 = mountPaintTheBarRed(
+      container1,
+      {
+        input: inputCtrl1.reader,
+        pollInput: () => inputCtrl1.reader.getSnapshot(),
+        returnToLauncher: returnToLauncher1,
+        debug: debug1,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: slowLoader,
+        storage: createMemoryStorage(),
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    expect(debug1.getState()?.["loading"]).toBe(true);
+
+    // While debug panel is open, cancel/pause must NOT exit to launcher
+    debug1.getActive()?.actions?.["setDebugPanelPaused"]?.(true);
+    inputCtrl1.setJustPressed({ cancel: true });
+    debug1.invoke("stepFrame");
+    expect(returnToLauncher1).not.toHaveBeenCalled();
+
+    // Closing debug panel allows cancel to immediately abort to launcher
+    debug1.getActive()?.actions?.["setDebugPanelPaused"]?.(false);
+    inputCtrl1.setJustPressed({ cancel: true });
+    debug1.invoke("stepFrame");
+    expect(returnToLauncher1).toHaveBeenCalledOnce();
+    handle1.dispose();
+
+    // 2. Mid-load dispose while waiting on yieldFrame & GLB promises restores mute state and never throws
+    let engine2: NullEngine | null = null;
+    const debug2 = new DebugRegistry();
+    const returnToLauncher2 = vi.fn();
+    const inputCtrl2 = createControllableInput();
+    const { container: container2 } = createFakeContainer();
+
+    const handle2 = mountPaintTheBarRed(
+      container2,
+      {
+        input: inputCtrl2.reader,
+        pollInput: () => inputCtrl2.reader.getSnapshot(),
+        returnToLauncher: returnToLauncher2,
+        debug: debug2,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          engine2 = new NullEngine();
+          return engine2;
+        },
+        modelLoader: slowLoader,
+        storage: createMemoryStorage(),
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    // Release Stage 0 yield so GLB queue is actively in-flight
+    yieldResolvers.shift()?.();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const scene2 = (engine2 as NullEngine | null)?.scenes[0];
+    expect(scene2?.activeCamera?.layerMask).toBe(0);
+
+    // Pause button also aborts to launcher when loading
+    inputCtrl2.setJustPressed({ pause: true });
+    debug2.invoke("stepFrame");
+    expect(returnToLauncher2).toHaveBeenCalledOnce();
+
+    // Dispose mid-load
+    expect(() => {
+      handle2.dispose();
+    }).not.toThrow();
+
+    // Late yield and GLB resolutions after dispose are safely ignored
+    while (yieldResolvers.length > 0) {
+      yieldResolvers.shift()?.();
+    }
+    while (pendingModelResolvers.length > 0) {
+      pendingModelResolvers.shift()?.({
+        materials: [],
+        meshes: [],
+        dispose: vi.fn(),
+      } as unknown as AssetContainer);
+    }
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(debug2.getActive()).toBeNull();
+  });
+
+  it("restores camera FOV and render mute unconditionally when progressive startup or shader warmup throws", async () => {
+    const yieldResolvers: Array<() => void> = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        yieldResolvers.push(resolve);
+      });
+
+    const mockLoader: ModelContainerLoader = (_source, targetScene) => {
+      const container = new AssetContainer(targetScene);
+      const mesh = CreateBox("warmup-throw-mesh", { size: 0.3 }, targetScene);
+      const mat = new StandardMaterial("warmup-throw-mat", targetScene);
+      mesh.material = mat;
+      container.meshes.push(mesh);
+      container.materials.push(mat);
+      targetScene.removeMesh(mesh);
+      return Promise.resolve(container);
+    };
+
+    // 1. Throw during Stage 4 wide-FOV warmup pass -> FOV and render mute are both restored and game recovers
+    let engine1: NullEngine | null = null;
+    const debug1 = new DebugRegistry();
+    const inputCtrl1 = createControllableInput();
+    const { container: container1 } = createFakeContainer();
+
+    const handle1 = mountPaintTheBarRed(
+      container1,
+      {
+        input: inputCtrl1.reader,
+        pollInput: () => inputCtrl1.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug: debug1,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          engine1 = new NullEngine();
+          return engine1;
+        },
+        modelLoader: mockLoader,
+        storage: createMemoryStorage(),
+        startInMenu: false,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    const scene1 = (engine1 as NullEngine | null)?.scenes[0];
+    expect(scene1).toBeDefined();
+    expect(scene1?.shadowsEnabled).toBe(false);
+    expect(scene1?.activeCamera?.layerMask).toBe(0);
+
+    let warmupThrowTriggered = false;
+    const renderSpy = scene1
+      ? vi.spyOn(scene1, "render").mockImplementation(() => {
+          if (!warmupThrowTriggered && (scene1.activeCamera?.fov ?? 0) > 1.4) {
+            warmupThrowTriggered = true;
+            throw new Error("simulated warmup render failure");
+          }
+        })
+      : null;
+
+    try {
+      let guard = 0;
+      while (debug1.getState()?.["loading"] === true && guard < 40) {
+        yieldResolvers.shift()?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        guard += 1;
+      }
+
+      expect(warmupThrowTriggered).toBe(true);
+      expect(debug1.getState()?.["loading"]).toBe(false);
+      expect(scene1?.shadowsEnabled).toBe(true);
+      expect(scene1?.activeCamera?.layerMask).not.toBe(0);
+      expect(scene1?.activeCamera?.fov).toBeCloseTo(0.96, 3);
+    } finally {
+      renderSpy?.mockRestore();
+      handle1.dispose();
+    }
+
+    // 2. Throw while scene is still muted during Stage 1 -> catch unconditionally restores render mute
+    let engine2: NullEngine | null = null;
+    const debug2 = new DebugRegistry();
+    const inputCtrl2 = createControllableInput();
+    const { container: container2 } = createFakeContainer();
+    const initPostSpy = vi
+      .spyOn(BarWorldRenderer.prototype, "initPostProcessAndShadows")
+      .mockImplementationOnce(() => {
+        throw new Error("simulated stage 1 failure");
+      });
+
+    const handle2 = mountPaintTheBarRed(
+      container2,
+      {
+        input: inputCtrl2.reader,
+        pollInput: () => inputCtrl2.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug: debug2,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          engine2 = new NullEngine();
+          return engine2;
+        },
+        modelLoader: mockLoader,
+        storage: createMemoryStorage(),
+        startInMenu: true,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    try {
+      const scene2 = (engine2 as NullEngine | null)?.scenes[0];
+      expect(scene2?.shadowsEnabled).toBe(false);
+      expect(scene2?.activeCamera?.layerMask).toBe(0);
+
+      // Release Stage 0 yield -> Stage 1 throws while scene is muted -> catch restores mute + fallback builds
+      yieldResolvers.shift()?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(debug2.getState()?.["loading"]).toBe(false);
+      expect(scene2?.shadowsEnabled).toBe(true);
+      expect(scene2?.activeCamera?.layerMask).not.toBe(0);
+      expect(scene2?.activeCamera?.fov).toBeCloseTo(0.96, 3);
+    } finally {
+      initPostSpy.mockRestore();
+      handle2.dispose();
     }
   });
 });

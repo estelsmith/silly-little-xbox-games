@@ -17,6 +17,11 @@ import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Node as BabylonNode } from "@babylonjs/core/node";
 import { Scene } from "@babylonjs/core/scene";
+import {
+  runWideFovShaderWarmup,
+  type ConcurrentQueueHandle,
+  type WideFovWarmupPose,
+} from "../../shared/babylonLoading.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import {
   RELOAD_DURATION_SEC,
@@ -26,7 +31,12 @@ import {
   type WorldSolid,
 } from "./config.ts";
 import type { LevelDefinition, LevelId, LevelTheme } from "./levels.ts";
-import { CORE_MODEL_IDS, SquirrelModelCatalog, type SquirrelModelId } from "./modelCatalog.ts";
+import {
+  CORE_MODEL_IDS,
+  SquirrelModelCatalog,
+  type SquirrelModelId,
+  type SquirrelModelLoadOptions,
+} from "./modelCatalog.ts";
 import {
   clampCameraAgainstSolids,
   computeThirdPersonCamera,
@@ -56,6 +66,19 @@ const TRACER_POOL_SIZE = 18;
 const PROJECTILE_POOL_SIZE = 16;
 const EXPLOSION_POOL_SIZE = 6;
 const PARTICLE_POOL_SIZE = 72;
+
+const SQUIRREL_WARMUP_POSES: readonly WideFovWarmupPose[] = [
+  // Pass 1: wide-FOV sweep from south cul-de-sac entrance looking north toward (0, 1.5, 4)
+  { x: 0, y: 14, z: -34, yaw: 0, pitch: Math.atan2(12.5, 38) },
+  // Pass 2: wide-FOV sweep from northeast looking back southwest toward (-4, 1.5, -14)
+  {
+    x: 22,
+    y: 13,
+    z: 24,
+    yaw: Math.atan2(-26, -38),
+    pitch: Math.atan2(11.5, Math.hypot(26, 38)),
+  },
+];
 
 const WEAPON_MODEL_IDS: Readonly<Record<WeaponId, SquirrelModelId>> = {
   pistol: "weapon-pistol",
@@ -303,6 +326,7 @@ function findNamedChildNode(root: TransformNode, suffix: string): TransformNode 
 
 export interface SquirrelWorldRendererOptions {
   readonly modelLoader?: ModelContainerLoader;
+  readonly deferBuild?: boolean;
 }
 
 export class SquirrelWorldRenderer {
@@ -332,7 +356,8 @@ export class SquirrelWorldRenderer {
   private agentFbBossSuitMat: StandardMaterial | null = null;
   private agentFbSkinMat: StandardMaterial | null = null;
 
-  private readonly squirrel: SquirrelRigRefs;
+  private squirrel: SquirrelRigRefs | null = null;
+  private persistentBuilt = false;
   private brownAcornFallbackProto: Mesh | null = null;
   private brownAcornFallbackBuf = new Float32Array(INITIAL_BROWN_ACORN_CAPACITY * 16);
   private brownAcornFallbackCapacity = INITIAL_BROWN_ACORN_CAPACITY;
@@ -374,8 +399,8 @@ export class SquirrelWorldRenderer {
   private readonly projAgentBulletMat: StandardMaterial;
   private readonly expSphereMat: StandardMaterial;
   private readonly expRingMat: StandardMaterial;
-  private readonly tracerProto: Mesh;
-  private readonly particleProto: Mesh;
+  private tracerProto: Mesh | null = null;
+  private particleProto: Mesh | null = null;
 
   private readonly tracers: TracerSlot[] = [];
   private readonly projectileSlots: ProjectileSlot[] = [];
@@ -507,37 +532,97 @@ export class SquirrelWorldRenderer {
       disableLighting: true,
     });
 
+    const deferBuild = options.deferBuild === true;
+
     // Load core .glb models + only stage-exclusive models needed for the initial stage
     this.catalog = new SquirrelModelCatalog(scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
-      initialModels: this.getRequiredModelsForLevel(sim.level),
+      autoLoad: !deferBuild,
+      ...(!deferBuild ? { initialModels: this.getRequiredModelsForLevel(sim.level) } : {}),
       onModelsLoaded: () => {
-        if (!this.disposed) {
+        if (!this.disposed && this.persistentBuilt) {
           if (!this.sim.level.bossTank && this.catalog.isLoaded("boss-tank")) {
             this.catalog.unloadModel("boss-tank");
           }
           this.populatePersistentModels();
-          this.populateStageModels();
+          if (this.builtLevelId !== null) {
+            this.populateStageModels();
+          }
         }
       },
     });
 
-    // Build persistent hero rig, ThinInstance brown acorn batcher, and instanced VFX pools
+    if (!deferBuild) {
+      // Build persistent hero rig, ThinInstance brown acorn batcher, and instanced VFX pools
+      this.buildPersistentSystems();
+
+      // Build initial stage biome geometry & stage entities
+      this.rebuildStageIfNeeded();
+
+      if (this.catalog.getLoadedCount() > 0) {
+        this.populatePersistentModels();
+        this.populateStageModels();
+      }
+
+      this.update(0);
+    }
+  }
+
+  getCamera(): FreeCamera {
+    return this.camera;
+  }
+
+  getInitialModelCount(): number {
+    return this.getRequiredModelsForLevel(this.sim.level).length;
+  }
+
+  startInitialModelLoad(
+    options?: SquirrelModelLoadOptions,
+  ): ConcurrentQueueHandle<SquirrelModelId> {
+    return this.catalog.startProgressiveLoad(this.getRequiredModelsForLevel(this.sim.level), {
+      notifyModelsLoaded: false,
+      ...options,
+    });
+  }
+
+  buildPersistentSystems(): void {
+    if (this.disposed || this.persistentBuilt) {
+      return;
+    }
+    this.persistentBuilt = true;
     this.squirrel = this.createSquirrelRig();
     this.buildBrownAcornPool();
     const vfxProtos = this.buildVfxPools();
     this.tracerProto = vfxProtos.tracerProto;
     this.particleProto = vfxProtos.particleProto;
+  }
 
-    // Build initial stage biome geometry & stage entities
-    this.rebuildStageIfNeeded();
-
+  buildInitialStageAndPopulateModels(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.buildPersistentSystems();
+    this.rebuildStageIfNeeded(true);
     if (this.catalog.getLoadedCount() > 0) {
       this.populatePersistentModels();
       this.populateStageModels();
     }
+  }
 
+  runShaderWarmup(isCancelled?: () => boolean): void {
+    if (this.disposed || this.scene.isDisposed || !this.persistentBuilt) {
+      return;
+    }
     this.update(0);
+    runWideFovShaderWarmup(this.scene, this.camera, {
+      warmupFov: 1.55,
+      poses: SQUIRREL_WARMUP_POSES,
+      ...(isCancelled ? { isCancelled } : {}),
+      onAfterRestore: () => {
+        this.animClock = 0;
+        this.update(0);
+      },
+    });
   }
 
   private getRequiredModelsForLevel(level: LevelDefinition): SquirrelModelId[] {
@@ -767,7 +852,7 @@ export class SquirrelWorldRenderer {
     this.agentFbSkinMat = null;
   }
 
-  private rebuildStageIfNeeded(): void {
+  private rebuildStageIfNeeded(skipLazyStageModels = false): void {
     if (this.sim.levelId === this.builtLevelId) {
       return;
     }
@@ -790,6 +875,10 @@ export class SquirrelWorldRenderer {
 
     if (this.catalog.getLoadedCount() > 0) {
       this.populateStageModels();
+    }
+
+    if (skipLazyStageModels) {
+      return;
     }
 
     // Lazy-load stage-exclusive .glb models (oak-tree for Stages 1 & 3, boss-tank for Stage 5) on demand
@@ -3161,6 +3250,9 @@ export class SquirrelWorldRenderer {
   }
 
   private populatePersistentModels(): void {
+    if (!this.squirrel) {
+      return;
+    }
     // 1. Hero Squirrel articulated rig
     if (!this.squirrel.modelInstance && this.catalog.isLoaded("squirrel")) {
       const sqInst = this.catalog.instantiate("squirrel", "hero-squirrel");
@@ -3518,6 +3610,9 @@ export class SquirrelWorldRenderer {
   }
 
   handleEvents(events: readonly SimEvent[]): void {
+    if (this.disposed || !this.persistentBuilt) {
+      return;
+    }
     for (const ev of events) {
       switch (ev.type) {
         case "weapon-fired": {
@@ -3640,7 +3735,7 @@ export class SquirrelWorldRenderer {
   }
 
   update(dtSeconds: number): void {
-    if (this.disposed) {
+    if (this.disposed || !this.persistentBuilt) {
       return;
     }
 
@@ -3693,8 +3788,11 @@ export class SquirrelWorldRenderer {
   }
 
   private updateSquirrelRig(): void {
-    const p = this.sim.player;
     const sq = this.squirrel;
+    if (!sq) {
+      return;
+    }
+    const p = this.sim.player;
 
     sq.root.position.set(p.x, p.y, p.z);
     sq.root.rotation.y = p.facingYaw;
@@ -4427,9 +4525,12 @@ export class SquirrelWorldRenderer {
     this.builtLevelId = null;
 
     // 2. Dispose persistent hero & brown-acorn model instances
-    this.squirrel.modelInstance?.dispose();
-    for (const wId of WEAPON_ORDER) {
-      this.squirrel.weaponInstances[wId]?.dispose();
+    if (this.squirrel) {
+      this.squirrel.modelInstance?.dispose();
+      for (const wId of WEAPON_ORDER) {
+        this.squirrel.weaponInstances[wId]?.dispose();
+      }
+      this.squirrel = null;
     }
     this.brownAcornModelInstance?.dispose();
     this.brownAcornModelInstance = null;
@@ -4443,15 +4544,17 @@ export class SquirrelWorldRenderer {
     for (const tr of this.tracers) {
       tr.mesh.dispose();
     }
-    if (!this.tracerProto.isDisposed()) {
+    if (this.tracerProto && !this.tracerProto.isDisposed()) {
       this.tracerProto.dispose();
     }
+    this.tracerProto = null;
     for (const pt of this.particles) {
       pt.mesh.dispose();
     }
-    if (!this.particleProto.isDisposed()) {
+    if (this.particleProto && !this.particleProto.isDisposed()) {
       this.particleProto.dispose();
     }
+    this.particleProto = null;
     for (const mesh of this.persistentMeshes) {
       if (!mesh.isDisposed()) {
         mesh.dispose();

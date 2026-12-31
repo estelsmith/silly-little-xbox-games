@@ -1,5 +1,6 @@
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { Scene } from "@babylonjs/core/scene";
+import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
   createManagedModelAsset,
   type CompiledModelAsset,
@@ -91,14 +92,23 @@ function normalizeMaterialForScene(material: Material): void {
 export interface SquirrelModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
   readonly initialModels?: readonly SquirrelModelId[];
+  readonly autoLoad?: boolean;
   readonly onAllLoaded?: () => void;
   readonly onModelsLoaded?: (loadedIds: readonly SquirrelModelId[]) => void;
+}
+
+export interface SquirrelModelLoadOptions {
+  readonly concurrency?: number;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly notifyModelsLoaded?: boolean;
+  readonly onProgress?: (loaded: number, total: number, id: SquirrelModelId, ok: boolean) => void;
 }
 
 export class SquirrelModelCatalog {
   private readonly assets = new Map<SquirrelModelId, ManagedModelAsset>();
   private readonly loadedIds = new Set<SquirrelModelId>();
   private readonly pendingLoads = new Map<SquirrelModelId, Promise<boolean>>();
+  private readonly activeQueues = new Set<ConcurrentQueueHandle<SquirrelModelId>>();
   private readonly isHeadlessNoLoader: boolean;
   private readonly onAllLoaded: (() => void) | undefined;
   private readonly onModelsLoaded: ((loadedIds: readonly SquirrelModelId[]) => void) | undefined;
@@ -129,6 +139,10 @@ export class SquirrelModelCatalog {
       return;
     }
 
+    if (options.autoLoad === false) {
+      return;
+    }
+
     if (options.initialModels !== undefined) {
       void this.ensureModelsLoaded(options.initialModels).then(() => {
         if (this.disposed) {
@@ -154,7 +168,7 @@ export class SquirrelModelCatalog {
   }
 
   isReady(): boolean {
-    return this.initialLoaded && this.pendingLoads.size === 0;
+    return this.initialLoaded && this.pendingLoads.size === 0 && this.activeQueues.size === 0;
   }
 
   isLoaded(id: SquirrelModelId): boolean {
@@ -201,24 +215,159 @@ export class SquirrelModelCatalog {
     return promise;
   }
 
-  ensureModelsLoaded(ids: readonly SquirrelModelId[]): Promise<void> {
-    if (this.disposed || this.isHeadlessNoLoader || ids.length === 0) {
-      return Promise.resolve();
+  startProgressiveLoad(
+    ids: readonly SquirrelModelId[],
+    options: SquirrelModelLoadOptions = {},
+  ): ConcurrentQueueHandle<SquirrelModelId> {
+    if (this.disposed || this.isHeadlessNoLoader) {
+      if (!this.disposed && this.isHeadlessNoLoader) {
+        this.initialLoaded = true;
+      }
+      return runConcurrentQueue([], () => Promise.resolve(true), {
+        isInactive: () => this.disposed,
+      });
     }
+
+    const uniqueIds: SquirrelModelId[] = [];
+    const seen = new Set<SquirrelModelId>();
+    let alreadyLoaded = 0;
+    const toLoad: SquirrelModelId[] = [];
+    for (const id of ids) {
+      if (seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      uniqueIds.push(id);
+      if (this.isLoaded(id)) {
+        alreadyLoaded += 1;
+      } else {
+        toLoad.push(id);
+      }
+    }
+
     const newlyLoaded: SquirrelModelId[] = [];
-    return Promise.all(
-      ids.map(async (id) => {
+    let handleRef: ConcurrentQueueHandle<SquirrelModelId> | null = null;
+
+    const rawHandle = runConcurrentQueue(
+      toLoad,
+      async (id) => {
         const wasLoaded = this.isLoaded(id);
         const ok = await this.loadSingleModel(id);
         if (ok && !wasLoaded && !this.disposed) {
           newlyLoaded.push(id);
         }
-      }),
-    ).then(() => {
-      if (!this.disposed && newlyLoaded.length > 0) {
+        return ok;
+      },
+      {
+        concurrency: options.concurrency ?? 6,
+        alreadyLoaded,
+        totalCount: uniqueIds.length,
+        isInactive: () => this.disposed,
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+        onItemLoaded: (loaded, total, id, ok) => {
+          if (!this.disposed) {
+            options.onProgress?.(loaded, total, id, ok);
+          }
+        },
+      },
+    );
+
+    const wrappedPromise = rawHandle.promise.then((completed) => {
+      if (handleRef) {
+        this.activeQueues.delete(handleRef);
+      }
+      if (this.disposed || !completed) {
+        return false;
+      }
+      this.initialLoaded = true;
+      if (options.notifyModelsLoaded !== false && newlyLoaded.length > 0) {
         this.onModelsLoaded?.(newlyLoaded);
       }
+      if (!this.allLoadedNotified) {
+        this.allLoadedNotified = true;
+        this.onAllLoaded?.();
+      }
+      return true;
     });
+
+    const handle: ConcurrentQueueHandle<SquirrelModelId> = {
+      promise: wrappedPromise,
+      prioritize: (id) => rawHandle.prioritize(id),
+      cancel: () => {
+        rawHandle.cancel();
+        this.activeQueues.delete(handle);
+      },
+      isDone: () => rawHandle.isDone(),
+    };
+    handleRef = handle;
+
+    if (!rawHandle.isDone()) {
+      this.activeQueues.add(handle);
+    }
+    return handle;
+  }
+
+  ensureModelsLoaded(
+    ids: readonly SquirrelModelId[],
+    options: SquirrelModelLoadOptions = {},
+  ): Promise<void> {
+    if (this.disposed || this.isHeadlessNoLoader || ids.length === 0) {
+      return Promise.resolve();
+    }
+    const newlyLoaded: SquirrelModelId[] = [];
+    let handleRef: ConcurrentQueueHandle<SquirrelModelId> | null = null;
+    const rawHandle = runConcurrentQueue(
+      ids,
+      async (id) => {
+        const wasLoaded = this.isLoaded(id);
+        const ok = await this.loadSingleModel(id);
+        if (ok && !wasLoaded && !this.disposed) {
+          newlyLoaded.push(id);
+        }
+        return ok;
+      },
+      {
+        concurrency: options.concurrency ?? 6,
+        isInactive: () => this.disposed,
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+        onItemLoaded: (loaded, total, id, ok) => {
+          if (!this.disposed) {
+            options.onProgress?.(loaded, total, id, ok);
+          }
+        },
+      },
+    );
+
+    const wrappedPromise = rawHandle.promise.then((completed) => {
+      if (handleRef) {
+        this.activeQueues.delete(handleRef);
+      }
+      if (
+        !this.disposed &&
+        completed &&
+        options.notifyModelsLoaded !== false &&
+        newlyLoaded.length > 0
+      ) {
+        this.onModelsLoaded?.(newlyLoaded);
+      }
+      return completed;
+    });
+
+    const handle: ConcurrentQueueHandle<SquirrelModelId> = {
+      promise: wrappedPromise,
+      prioritize: (id) => rawHandle.prioritize(id),
+      cancel: () => {
+        rawHandle.cancel();
+        this.activeQueues.delete(handle);
+      },
+      isDone: () => rawHandle.isDone(),
+    };
+    handleRef = handle;
+
+    if (!rawHandle.isDone()) {
+      this.activeQueues.add(handle);
+    }
+    return wrappedPromise.then(() => undefined);
   }
 
   unloadModel(id: SquirrelModelId): void {
@@ -292,6 +441,10 @@ export class SquirrelModelCatalog {
       return;
     }
     this.disposed = true;
+    for (const queue of this.activeQueues) {
+      queue.cancel();
+    }
+    this.activeQueues.clear();
     this.loadAllPromise = null;
     this.pendingLoads.clear();
     this.loadedIds.clear();

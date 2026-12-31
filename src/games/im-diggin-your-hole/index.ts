@@ -1,6 +1,12 @@
 import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { mountBabylonGame } from "../../shared/babylonHost.ts";
+import {
+  createBabylonStartupSession,
+  type BabylonLoadingOverlayOptions,
+} from "../../shared/babylonLoading.ts";
+import { createEmptyActionMap, type ActionMap, type InputSnapshot } from "../../shared/input.ts";
+import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
 import {
   BACKPACK_TIERS,
@@ -11,6 +17,7 @@ import {
   SHOVEL_TIERS,
 } from "./config.ts";
 import { DigHud } from "./hud.ts";
+import { WAVE1_MODEL_IDS } from "./modelCatalog.ts";
 import { getBrowserStorage, type SaveStorage } from "./saveData.ts";
 import { DigSimulation, type SimEvent } from "./simulation.ts";
 import { DigSoundPlayer } from "./sound.ts";
@@ -18,11 +25,39 @@ import { WorldRenderer } from "./worldRenderer.ts";
 
 const FIXED_STEP_SECONDS = 1 / 60;
 const MAX_MOUSE_LOOK_DELTA_PX = 120;
+const INITIAL_CHUNKS_PER_FRAME = 9;
+
+const DIG_LOADING_OVERLAY_OPTIONS: BabylonLoadingOverlayOptions = {
+  gameId: GAME_ID,
+  eyebrow: "BACKYARD EXCAVATION • SUBTERRANEAN MYSTERY",
+  title: "I'M DIGGIN' YOUR HOLE",
+  subtitle: "Dig Deep · Upgrade Gear · Uncover What Lies Beneath",
+  initialStage: "INITIALIZING",
+  initialDetail: "Preparing backyard excavation...",
+  theme: {
+    background: "radial-gradient(ellipse at 50% 22%, #1d3528 0%, #171410 58%, #0c0a08 100%)",
+    cardBackground: "rgba(24, 20, 15, 0.94)",
+    cardBorder: "rgba(245, 158, 11, 0.52)",
+    accentColor: "#f59e0b",
+    barGradient: "linear-gradient(90deg, #65a30d, #eab308, #f59e0b)",
+    titleColor: "#fefce8",
+    eyebrowColor: "#86efac",
+    subtitleColor: "#d6d3d1",
+    stageColor: "#fef3c7",
+    detailColor: "#a8a29e",
+    keycapBg: "rgba(245, 158, 11, 0.16)",
+    keycapBorder: "rgba(245, 158, 11, 0.5)",
+    titleShadow: "0 4px 20px rgba(245, 158, 11, 0.35)",
+  },
+};
 
 export interface ImDigginYourHoleOptions {
   readonly engineFactory?: (canvas: HTMLCanvasElement) => AbstractEngine;
   readonly seed?: number;
   readonly storage?: SaveStorage | null;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly modelLoader?: ModelContainerLoader;
 }
 
 function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
@@ -51,13 +86,53 @@ export function mountImDigginYourHole(
     setup({ scene, canvas, fittedWidth, fittedHeight }) {
       const storage = options.storage !== undefined ? options.storage : getBrowserStorage();
       const sim = new DigSimulation(options.seed ?? 8112026, storage, true);
-      const renderer = new WorldRenderer(scene, sim);
+      let returnedToLauncher = false;
+
+      const startup = createBabylonStartupSession({
+        scene,
+        container,
+        overlay: {
+          ...DIG_LOADING_OVERLAY_OPTIONS,
+          initialWidth: fittedWidth,
+          initialHeight: fittedHeight,
+          visibleInitially: true,
+        },
+        progressiveLoading: options.progressiveLoading,
+        yieldFrame: options.yieldFrame,
+        isContextCancelled: () => returnedToLauncher,
+      });
+
+      const renderer = new WorldRenderer(scene, sim, {
+        deferBuild: startup.progressive,
+        ...(options.modelLoader ? { modelLoader: options.modelLoader } : {}),
+      });
+      // WorldRenderer initializes camera.layerMask = 0x0fffffff before muting so restore brings it back.
+      startup.mute(renderer.camera);
       const hud = new DigHud(container, sim);
       hud.resize(fittedWidth, fittedHeight);
       const sound = new DigSoundPlayer(context.getAudioContext);
 
       // Reserve right-click exclusively for camera look; keep keyboard E / gamepad LT for Jetpack
       context.input.setMouseRightAsTriggerLeft?.(false);
+
+      const guardedEmptyActions: Readonly<ActionMap> = createEmptyActionMap();
+      const guardedSnapshot: {
+        readonly held: Readonly<ActionMap>;
+        readonly justPressed: Readonly<ActionMap>;
+        readonly moveX: number;
+        readonly moveY: number;
+        readonly aimX: number;
+        readonly aimY: number;
+        gamepadConnected: boolean;
+      } = {
+        held: guardedEmptyActions,
+        justPressed: guardedEmptyActions,
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      };
 
       let debugPanelOpen = false;
       let wasPointerLocked =
@@ -147,7 +222,7 @@ export function mountImDigginYourHole(
       };
 
       const handleCanvasMouseDown = (event: MouseEvent): void => {
-        if (event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
+        if (event.button !== 0 || startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
           return;
         }
         if (
@@ -161,7 +236,7 @@ export function mountImDigginYourHole(
       };
 
       const handleCanvasClick = (): void => {
-        if (sim.mode !== "playing" || debugPanelOpen) {
+        if (startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
           return;
         }
         if (
@@ -216,7 +291,7 @@ export function mountImDigginYourHole(
       };
 
       const handleMouseMove = (event: MouseEvent): void => {
-        if (sim.mode !== "playing" || sim.frozen || debugPanelOpen) {
+        if (startup.isLoading() || sim.mode !== "playing" || sim.frozen || debugPanelOpen) {
           return;
         }
         const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
@@ -242,9 +317,164 @@ export function mountImDigginYourHole(
         window.addEventListener("mousemove", handleMouseMove);
       }
 
+      const runProgressiveStartup = async (): Promise<void> => {
+        try {
+          // Stage 0 (0% -> 8%): Paint opaque overlay on Frame 0, then kick off Wave-1 10-GLB fetch in parallel
+          startup.setProgress(0.02, "INITIALIZING", "Preparing backyard excavation...");
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          let wave1Loaded = 0;
+          let wave1Total = WAVE1_MODEL_IDS.length;
+          let inWave1Stage = false;
+          const wave1Cancelable = {
+            cancel(): void {
+              renderer.cancelWave1ModelLoad();
+            },
+          };
+          startup.trackQueue(wave1Cancelable);
+          const wave1Promise = renderer.startWave1ModelLoad({
+            concurrency: 6,
+            onProgress: (loaded, total) => {
+              wave1Loaded = loaded;
+              wave1Total = total;
+              if (inWave1Stage && !startup.isCancelled()) {
+                const ratio = total > 0 ? loaded / total : 1;
+                startup.setProgress(
+                  0.65 + ratio * 0.16,
+                  "LOADING 3D MODELS",
+                  `Streaming backyard props (${String(loaded)}/${String(total)})...`,
+                );
+              }
+            },
+          });
+
+          // Stage 1 (8% -> 25%): Build backyard environment & signage, yield, then tool fallbacks & VFX pools
+          startup.setProgress(0.08, "BUILDING BACKYARD", "Constructing shed, charger & signage...");
+          renderer.buildBackyardStage();
+          startup.setProgress(0.16, "BUILDING BACKYARD", "Preparing tools & excavation gear...");
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          renderer.buildToolsAndVfxStage();
+          const totalChunks = sim.world.chunkCount;
+          startup.setProgress(
+            0.25,
+            "MESHING TERRAIN",
+            `Sculpting underground strata (0/${String(totalChunks)} chunks)...`,
+          );
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          // Stage 2 (25% -> 65%): Chunk-batched initial Surface Nets meshing (9 chunks/frame across 63 chunks)
+          let builtChunks = 0;
+          while (sim.world.hasDirtyChunks()) {
+            const rebuilt = renderer.rebuildDirtyChunks(INITIAL_CHUNKS_PER_FRAME);
+            if (rebuilt === 0) {
+              break;
+            }
+            builtChunks = Math.min(totalChunks, builtChunks + rebuilt);
+            const ratio = totalChunks > 0 ? builtChunks / totalChunks : 1;
+            startup.setProgress(
+              0.25 + ratio * 0.4,
+              "MESHING TERRAIN",
+              `Sculpting underground strata (${String(builtChunks)}/${String(totalChunks)} chunks)...`,
+            );
+            await startup.yielder.yieldFrame();
+            if (startup.isCancelled()) {
+              return;
+            }
+          }
+
+          // Stage 3 (65% -> 85%): Await Wave-1 10 GLBs and upgrade surface environment, clouds & starter shovel
+          inWave1Stage = true;
+          const initialWave1Ratio = wave1Total > 0 ? wave1Loaded / wave1Total : 1;
+          startup.setProgress(
+            0.65 + initialWave1Ratio * 0.16,
+            "LOADING 3D MODELS",
+            `Streaming backyard props (${String(wave1Loaded)}/${String(wave1Total)})...`,
+          );
+          await wave1Promise;
+          startup.untrackQueue(wave1Cancelable);
+          inWave1Stage = false;
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          startup.setProgress(0.83, "LOADING 3D MODELS", "Mounting backyard 3D props...");
+          renderer.applyLoadedSurfaceModels();
+          startup.setProgress(0.85, "WARMING SHADERS", "Compiling backyard shaders...");
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          // Stage 4 (85% -> 100%): Restore camera layerMask (0x0fffffff) & shadows, warm shaders, reveal menu
+          startup.restoreRenderMute();
+          renderer.syncDynamicWorld(0);
+          startup.setProgress(
+            0.92,
+            "WARMING SHADERS",
+            "Pre-compiling surface & lighting pipelines...",
+          );
+          renderer.runShaderWarmup();
+          renderer.update(0);
+          hud.update(context.input.getSnapshot().gamepadConnected);
+          startup.setProgress(1, "READY", "Backyard ready!");
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          startup.finish();
+          hud.update(context.input.getSnapshot().gamepadConnected);
+        } catch {
+          startup.restoreRenderMute();
+          if (startup.isCancelled()) {
+            return;
+          }
+          renderer.buildBackyardStage();
+          renderer.buildToolsAndVfxStage();
+          renderer.rebuildDirtyChunks();
+          renderer.applyLoadedSurfaceModels();
+          renderer.syncDynamicWorld(0);
+          renderer.update(0);
+          startup.finish();
+          hud.update(context.input.getSnapshot().gamepadConnected);
+        }
+      };
+
       const stepFrame = (dtSeconds: number): void => {
+        if (
+          startup.tickLoading(context.input, {
+            debugPaused: debugPanelOpen,
+            onCancel: () => {
+              if (returnedToLauncher) {
+                return;
+              }
+              returnedToLauncher = true;
+              releasePointerLock();
+              context.returnToLauncher();
+            },
+          })
+        ) {
+          return;
+        }
+
         const snap = context.input.getSnapshot();
-        sim.update(dtSeconds, snap);
+        let activeSnap: InputSnapshot = snap;
+        if (startup.consumePostLoadGuard()) {
+          guardedSnapshot.gamepadConnected = snap.gamepadConnected;
+          activeSnap = guardedSnapshot;
+        }
+
+        sim.update(dtSeconds, activeSnap);
 
         if (sim.returnToLauncherRequested) {
           releasePointerLock();
@@ -478,13 +708,20 @@ export function mountImDigginYourHole(
           onChargerPad: sim.onChargerPad,
           vaultUnlocked: sim.vaultUnlocked,
           hasSavedGame: sim.hasSavedGame(),
-          modelsReady: renderer.areModelsReady(),
+          loading: startup.isLoading(),
+          loadingProgress: Number(startup.getProgress().toFixed(3)),
+          modelsReady: !startup.isLoading() && renderer.areModelsReady(),
           loadedModels: renderer.getLoadedModelCount(),
+          coldLoadMs: startup.progressive ? startup.getColdLoadMs() : null,
         }),
       });
 
-      // Render initial HUD state immediately
-      hud.update(context.input.getSnapshot().gamepadConnected);
+      if (startup.progressive) {
+        void runProgressiveStartup();
+      } else {
+        // Render initial HUD state immediately on synchronous headless path
+        hud.update(context.input.getSnapshot().gamepadConnected);
+      }
 
       return {
         onUpdate(dtSeconds: number): void {
@@ -492,8 +729,11 @@ export function mountImDigginYourHole(
         },
         onResize(width: number, height: number): void {
           hud.resize(width, height);
+          startup.resize(width, height);
         },
         onDispose(): void {
+          startup.dispose();
+          renderer.cancelWave1ModelLoad();
           if (
             typeof document !== "undefined" &&
             typeof document.removeEventListener === "function"

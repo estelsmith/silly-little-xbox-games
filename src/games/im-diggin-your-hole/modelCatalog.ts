@@ -2,6 +2,7 @@ import type { Light } from "@babylonjs/core/Lights/light";
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { Color3 } from "@babylonjs/core/Maths/math.color";
 import type { Scene } from "@babylonjs/core/scene";
+import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
   createManagedModelAsset,
   type CompiledModelAsset,
@@ -318,9 +319,16 @@ const DEPTH_BAND_SPECS: readonly DepthBandSpec[] = [
 
 export interface DigModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
+  readonly autoLoad?: boolean;
   readonly onSurfaceReady?: () => void;
   readonly onModelLoaded?: (id: DigModelId) => void;
   readonly onAllLoaded?: () => void;
+}
+
+export interface DigModelWave1LoadOptions {
+  readonly concurrency?: number;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly onProgress?: (loaded: number, total: number, id: DigModelId, ok: boolean) => void;
 }
 
 export class DigModelCatalog {
@@ -332,6 +340,8 @@ export class DigModelCatalog {
   private readonly onModelLoaded: ((id: DigModelId) => void) | undefined;
   private readonly onAllLoaded: (() => void) | undefined;
   private readonly synchronousFallback: boolean;
+  private wave1Queue: ConcurrentQueueHandle<DigModelId> | null = null;
+  private wave1Promise: Promise<boolean> | null = null;
   private loadedDepthBandMask = 0;
   private disposed = false;
   private surfaceReady = false;
@@ -354,7 +364,8 @@ export class DigModelCatalog {
     }
 
     // In headless NullEngine unit tests without an injected mock loader, stay synchronous with fallbacks
-    const isNullEngine = scene.getEngine().name === "NullEngine";
+    const engine = scene.getEngine();
+    const isNullEngine = !engine.getRenderingCanvas() || engine.name === "NullEngine";
     this.synchronousFallback = isNullEngine && !options.loader;
     if (this.synchronousFallback) {
       this.surfaceReady = true;
@@ -362,7 +373,9 @@ export class DigModelCatalog {
       return;
     }
 
-    void this.loadWave1();
+    if (options.autoLoad !== false) {
+      void this.loadWave1();
+    }
   }
 
   get totalCount(): number {
@@ -514,13 +527,49 @@ export class DigModelCatalog {
     return promise;
   }
 
-  private async loadWave1(): Promise<void> {
-    await Promise.all(WAVE1_MODEL_IDS.map((id) => this.loadSingle(id)));
+  loadWave1(options?: DigModelWave1LoadOptions): Promise<boolean> {
     if (this.disposed) {
-      return;
+      return Promise.resolve(false);
     }
-    this.surfaceReady = true;
-    this.onSurfaceReady?.();
+    if (this.synchronousFallback || this.surfaceReady) {
+      return Promise.resolve(true);
+    }
+    if (this.wave1Promise) {
+      return this.wave1Promise;
+    }
+    const pendingIds = WAVE1_MODEL_IDS.filter((id) => !this.completedIds.has(id));
+    const alreadyLoaded = WAVE1_MODEL_IDS.length - pendingIds.length;
+    const queue = runConcurrentQueue(pendingIds, (id) => this.loadSingle(id), {
+      concurrency: options?.concurrency ?? 6,
+      alreadyLoaded,
+      totalCount: WAVE1_MODEL_IDS.length,
+      isInactive: () => this.disposed,
+      ...(options?.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+      onItemLoaded: (loaded, total, id, ok) => {
+        options?.onProgress?.(loaded, total, id, ok);
+      },
+    });
+    this.wave1Queue = queue;
+    this.wave1Promise = queue.promise.then((completed) => {
+      if (this.wave1Queue === queue) {
+        this.wave1Queue = null;
+      }
+      if (this.disposed || !completed) {
+        return false;
+      }
+      if (!this.surfaceReady) {
+        this.surfaceReady = true;
+        this.onSurfaceReady?.();
+      }
+      return true;
+    });
+    return this.wave1Promise;
+  }
+
+  cancelWave1Load(): void {
+    this.wave1Queue?.cancel();
+    this.wave1Queue = null;
+    this.wave1Promise = null;
   }
 
   dispose(): void {
@@ -528,6 +577,9 @@ export class DigModelCatalog {
       return;
     }
     this.disposed = true;
+    this.wave1Queue?.cancel();
+    this.wave1Queue = null;
+    this.wave1Promise = null;
     this.pendingLoads.clear();
     this.completedIds.clear();
     for (const [, managed] of this.assets) {

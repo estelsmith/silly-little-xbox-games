@@ -12,6 +12,8 @@ export interface MountScheduleOneOptions {
   readonly modelLoader?: ModelContainerLoader;
   readonly storage?: StorageLike | null;
   readonly startInMenu?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
 }
 
 export function mountScheduleOne(
@@ -34,6 +36,10 @@ export function mountScheduleOne(
         ...(options.modelLoader ? { modelLoader: options.modelLoader } : {}),
         ...(options.storage !== undefined ? { storage: options.storage } : {}),
         ...(options.startInMenu !== undefined ? { startInMenu: options.startInMenu } : {}),
+        ...(options.progressiveLoading !== undefined
+          ? { progressiveLoading: options.progressiveLoading }
+          : {}),
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
       });
 
       return {

@@ -1,5 +1,6 @@
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { Scene } from "@babylonjs/core/scene";
+import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
   createManagedModelAsset,
   type CompiledModelAsset,
@@ -81,7 +82,7 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "wooden-fence", asset: WOODEN_FENCE_MODEL, maxSimultaneousLights: 4 },
 ];
 
-const LOAD_CONCURRENCY = 4;
+const LOAD_CONCURRENCY = 6;
 
 interface PbrLikeMaterial extends Material {
   usePhysicalLightFalloff?: boolean;
@@ -101,11 +102,20 @@ function normalizeMaterialForScene(material: Material): void {
 export interface ShapeModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
   readonly onAllLoaded?: () => void;
+  readonly autoLoad?: boolean;
+}
+
+export interface ShapeModelCatalogLoadOptions {
+  readonly concurrency?: number;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly onModelLoaded?: (loaded: number, total: number, id: ShapeModelId, ok: boolean) => void;
 }
 
 export class ShapeModelCatalog {
   private readonly assets = new Map<ShapeModelId, ManagedModelAsset>();
   private readonly onAllLoaded: (() => void) | undefined;
+  private readonly headlessNoLoader: boolean;
+  private activeQueue: ConcurrentQueueHandle<ShapeModelId> | null = null;
   private disposed = false;
   private ready = false;
   private loadedCount = 0;
@@ -124,13 +134,14 @@ export class ShapeModelCatalog {
     }
 
     // In headless NullEngine unit tests without a mock loader, stay synchronous with fallback meshes
-    const isHeadless = !scene.getEngine().getRenderingCanvas();
-    if (isHeadless && !options.loader) {
-      this.ready = true;
-      return;
+    this.headlessNoLoader = !scene.getEngine().getRenderingCanvas() && !options.loader;
+    if (options.autoLoad !== false) {
+      if (this.headlessNoLoader) {
+        this.ready = true;
+        return;
+      }
+      void this.loadAll();
     }
-
-    void this.loadAll();
   }
 
   get totalCount(): number {
@@ -167,22 +178,39 @@ export class ShapeModelCatalog {
     return this.disposed;
   }
 
-  private async loadAll(): Promise<void> {
-    const entries = Array.from(this.assets.entries());
-    let nextIndex = 0;
+  async loadAll(options: ShapeModelCatalogLoadOptions = {}): Promise<boolean> {
+    if (this.disposed) {
+      return false;
+    }
+    if (this.ready) {
+      return true;
+    }
+    if (this.headlessNoLoader) {
+      this.ready = true;
+      this.onAllLoaded?.();
+      return true;
+    }
+    if (this.activeQueue) {
+      return this.activeQueue.promise;
+    }
 
-    const worker = async (): Promise<void> => {
-      while (!this.isDisposed()) {
-        const current = nextIndex;
-        nextIndex += 1;
-        const entry = entries[current];
-        if (!entry) {
-          return;
+    const remainingIds: ShapeModelId[] = [];
+    for (const [id, managed] of this.assets) {
+      if (!managed.isLoaded()) {
+        remainingIds.push(id);
+      }
+    }
+
+    const handle = runConcurrentQueue(
+      remainingIds,
+      async (id) => {
+        const managed = this.assets.get(id);
+        if (!managed || this.isDisposed()) {
+          return false;
         }
-        const [, managed] = entry;
         const ok = await managed.ensureLoaded();
         if (!ok || this.isDisposed()) {
-          continue;
+          return false;
         }
         const container = managed.getContainer();
         if (container) {
@@ -194,17 +222,40 @@ export class ShapeModelCatalog {
           }
         }
         this.loadedCount += 1;
-      }
-    };
+        return true;
+      },
+      {
+        concurrency: options.concurrency ?? LOAD_CONCURRENCY,
+        alreadyLoaded: this.loadedCount,
+        totalCount: this.assets.size,
+        isInactive: () => this.isDisposed(),
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+        ...(options.onModelLoaded
+          ? {
+              onItemLoaded: (loaded, total, id, ok) => {
+                options.onModelLoaded?.(loaded, total, id, ok);
+              },
+            }
+          : {}),
+      },
+    );
+    this.activeQueue = handle;
 
-    const workerCount = Math.min(LOAD_CONCURRENCY, entries.length);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
-
-    if (this.isDisposed()) {
-      return;
+    const completed = await handle.promise;
+    if (this.activeQueue === handle) {
+      this.activeQueue = null;
+    }
+    if (!completed || this.isDisposed()) {
+      return false;
     }
     this.ready = true;
     this.onAllLoaded?.();
+    return true;
+  }
+
+  cancelLoad(): void {
+    this.activeQueue?.cancel();
+    this.activeQueue = null;
   }
 
   dispose(): void {
@@ -212,6 +263,7 @@ export class ShapeModelCatalog {
       return;
     }
     this.disposed = true;
+    this.cancelLoad();
     for (const [, managed] of this.assets) {
       managed.dispose();
     }

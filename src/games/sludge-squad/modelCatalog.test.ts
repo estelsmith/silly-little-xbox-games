@@ -23,6 +23,7 @@ import {
   HORDE_AND_PROP_IDS,
   MODEL_WALK_STRIDE_MPS,
   NATIVE_PBR_ORGANIC_IDS,
+  TIER1_HUB_MODEL_IDS,
   TOXIC_MODEL_IDS,
   ToxicModelCatalog,
   type CatalogModelId,
@@ -5069,5 +5070,104 @@ describe("Sludge Squad compiled character animation", () => {
         expect(grip.z).toBeGreaterThan(0.05);
       }
     }
+  });
+
+  it("supports Tier-1 subset loadProgressive and prioritized Tier-2 startBackgroundStream with concurrency cap and clean disposal", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+
+    // Tier-1 IDs are unique and a proper subset of TOXIC_MODEL_IDS
+    expect(new Set(TIER1_HUB_MODEL_IDS).size).toBe(TIER1_HUB_MODEL_IDS.length);
+    expect(TIER1_HUB_MODEL_IDS.length).toBeGreaterThanOrEqual(25);
+    expect(TIER1_HUB_MODEL_IDS.length).toBeLessThan(TOXIC_MODEL_IDS.length);
+    for (const id of TIER1_HUB_MODEL_IDS) {
+      expect(TOXIC_MODEL_IDS).toContain(id);
+    }
+
+    const baseLoader = createMockAssetLoader();
+    const onAllLoaded = vi.fn();
+    const catalog = new ToxicModelCatalog(scene, {
+      loader: baseLoader,
+      autoLoad: false,
+      onAllLoaded,
+    });
+
+    // 1. Load only Tier-1 via concurrent queue -> areModelsReady stays false until Tier-2 completes
+    const tier1Ok = await catalog.loadProgressive({
+      ids: TIER1_HUB_MODEL_IDS,
+      concurrency: 6,
+    });
+    expect(tier1Ok).toBe(true);
+    expect(catalog.areIdsLoaded(TIER1_HUB_MODEL_IDS)).toBe(true);
+    expect(catalog.getLoadedModelCount()).toBe(TIER1_HUB_MODEL_IDS.length);
+    expect(catalog.areModelsReady()).toBe(false);
+    expect(onAllLoaded).not.toHaveBeenCalled();
+
+    const remaining = catalog.getRemainingModelIds();
+    expect(remaining.length).toBe(TOXIC_MODEL_IDS.length - TIER1_HUB_MODEL_IDS.length);
+
+    // 2. Stream remaining Tier-2 models with explicit concurrency & prioritize() verification
+    const deferredCatalog = new ToxicModelCatalog(scene, {
+      loader: (source, targetScene) => baseLoader(source, targetScene),
+      autoLoad: false,
+    });
+    const pendingGate = new Map<string, () => void>();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const startOrder: string[] = [];
+
+    const gatedCatalog = new ToxicModelCatalog(scene, {
+      loader: (source, targetScene) => {
+        const srcStr = typeof source === "string" ? source : "buf";
+        const id = TOXIC_MODEL_IDS.find((m) => srcStr.includes(m)) ?? srcStr;
+        startOrder.push(id);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise<AssetContainer>((resolve) => {
+          pendingGate.set(id, () => {
+            inFlight -= 1;
+            void baseLoader(source, targetScene).then(resolve);
+          });
+        });
+      },
+      autoLoad: false,
+    });
+
+    const stream = gatedCatalog.startBackgroundStream(
+      ["zombie-roamer", "zombie-sprinter", "zombie-nuker", "slob-boss", "extraction-chopper"],
+      { concurrency: 2 },
+    );
+    expect(maxInFlight).toBe(2);
+    expect(startOrder).toEqual(["zombie-roamer", "zombie-sprinter"]);
+    // Prioritize extraction-chopper ahead of zombie-nuker and slob-boss
+    expect(stream.prioritize("extraction-chopper")).toBe(true);
+    expect(stream.prioritize("zombie-roamer")).toBe(false);
+
+    pendingGate.get("zombie-roamer")?.();
+    pendingGate.delete("zombie-roamer");
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+    }
+    expect(startOrder[2]).toBe("extraction-chopper");
+
+    // Disposing catalog cancels active background stream cleanly
+    gatedCatalog.dispose();
+    for (const release of pendingGate.values()) {
+      release();
+    }
+    pendingGate.clear();
+    expect(await stream.promise).toBe(false);
+
+    // Finish Tier-2 on main catalog -> flips areModelsReady() & fires onAllLoaded once
+    const tier2Stream = catalog.startBackgroundStream(remaining, { concurrency: 4 });
+    expect(await tier2Stream.promise).toBe(true);
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.getLoadedModelCount()).toBe(TOXIC_MODEL_IDS.length);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    deferredCatalog.dispose();
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
   });
 });

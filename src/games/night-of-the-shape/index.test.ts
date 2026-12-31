@@ -94,6 +94,11 @@ describe("mountNightOfTheShape", () => {
     expect(setMouseRightAsTriggerLeft).toHaveBeenCalledWith(false);
     expect(debug.getActive()?.gameId).toBe(GAME_ID);
     expect(debug.getState()?.["mode"]).toBe("menu");
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(debug.getState()?.["loadingProgress"]).toBe(1);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    expect(debug.getState()?.["totalModels"]).toBe(19);
+    expect(debug.getState()?.["coldLoadMs"]).toBeNull();
 
     // Title menu navigation & selection triggers UI move and confirm sounds
     nextJustPressed = { down: true };
@@ -319,6 +324,10 @@ describe("mountNightOfTheShape", () => {
     // #6: Static environment materials are frozen, animated materials remain unfrozen
     expect(scene.getMaterialByName("town-lawn-mat")?.isFrozen).toBe(true);
     expect(scene.getMaterialByName("sidewalk-mat")?.isFrozen).toBe(true);
+    const crosswalkMat = scene.getMaterialByName("crosswalk-mat");
+    expect(crosswalkMat).toBeInstanceOf(StandardMaterial);
+    expect(crosswalkMat?.isFrozen).toBe(true);
+    expect((crosswalkMat as StandardMaterial).maxSimultaneousLights).toBe(6);
     expect(scene.getMaterialByName("red-stain-mat")?.isFrozen).toBe(false);
     expect(scene.getMaterialByName("harvest-moon-mat")?.isFrozen).toBe(false);
 
@@ -501,5 +510,408 @@ describe("mountNightOfTheShape", () => {
       (globalThis as unknown as { document: unknown }).document = prevDocument;
       handle.dispose();
     }
+  });
+
+  it("runs progressive loading with render mute, 2-pass warmup, lazy killer rigs, and post-load input guard", async () => {
+    interface FakeDomNode {
+      tagName: string;
+      className: string;
+      textContent: string;
+      dataset: Record<string, string>;
+      style: Record<string, string>;
+      children: FakeDomNode[];
+      parent: FakeDomNode | null;
+      classList: {
+        add: (...names: string[]) => void;
+        remove: (...names: string[]) => void;
+        toggle: (name: string, force?: boolean) => boolean;
+      };
+      appendChild: (child: FakeDomNode) => FakeDomNode;
+      replaceChildren: (...nodes: FakeDomNode[]) => void;
+      remove: () => void;
+      setAttribute: (name: string, value: string) => void;
+      addEventListener: () => void;
+      removeEventListener: () => void;
+      querySelector: () => null;
+      querySelectorAll: () => [];
+      getContext: () => null;
+      width: number;
+      height: number;
+      tabIndex: number;
+    }
+
+    const createNode = (tagName: string): FakeDomNode => {
+      const node: FakeDomNode = {
+        tagName: tagName.toUpperCase(),
+        className: "",
+        textContent: "",
+        dataset: {},
+        style: {},
+        children: [],
+        parent: null,
+        classList: {
+          add: () => {},
+          remove: () => {},
+          toggle: () => false,
+        },
+        appendChild(child: FakeDomNode) {
+          child.parent = node;
+          node.children.push(child);
+          return child;
+        },
+        replaceChildren(...nodes: FakeDomNode[]) {
+          node.children.length = 0;
+          for (const n of nodes) {
+            node.appendChild(n);
+          }
+        },
+        remove() {
+          if (node.parent) {
+            const idx = node.parent.children.indexOf(node);
+            if (idx >= 0) {
+              node.parent.children.splice(idx, 1);
+            }
+            node.parent = null;
+          }
+        },
+        setAttribute: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getContext: () => null,
+        width: 0,
+        height: 0,
+        tabIndex: 0,
+      };
+      return node;
+    };
+
+    const containerNode = createNode("div");
+    const richContainer = Object.assign(containerNode, {
+      clientWidth: 1280,
+      clientHeight: 720,
+      ownerDocument: {
+        createElement: (tag: string) => createNode(tag),
+        createTextNode: (text: string) => {
+          const t = createNode("#text");
+          t.textContent = text;
+          return t;
+        },
+      },
+    }) as unknown as HTMLElement;
+
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+
+    const mockLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const url = typeof source === "string" ? source : "";
+      const mat = new StandardMaterial(`prog-mat-${url}`, targetScene);
+      const protoMesh = new Mesh("Prog_Mesh", targetScene);
+      protoMesh.material = mat;
+      protoMesh.setEnabled(false);
+      return Promise.resolve({
+        materials: [mat],
+        meshes: [protoMesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const root = new TransformNode(nameFn("Root"), targetScene);
+          const instMesh = protoMesh.createInstance(nameFn("Body_0"));
+          instMesh.parent = root;
+          return {
+            rootNodes: [root],
+            animationGroups: [],
+            dispose: () => {
+              instMesh.dispose();
+              root.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          protoMesh.dispose();
+          mat.dispose();
+        },
+      } as unknown as AssetContainer);
+    });
+
+    const pendingYields: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        pendingYields.push(resolve);
+      });
+    const flushNextYield = async (): Promise<void> => {
+      await vi.waitFor(() => {
+        expect(pendingYields.length).toBeGreaterThan(0);
+      });
+      const next = pendingYields.shift();
+      next?.();
+    };
+
+    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
+    const mockInput: InputReader = {
+      getSnapshot: (): InputSnapshot => ({
+        held: createEmptyActionMap(),
+        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: () => false,
+      justPressed: (action) => Boolean(nextJustPressed[action]),
+    };
+
+    let createdEngine: NullEngine | null = null;
+    const handle = mountNightOfTheShape(
+      richContainer,
+      {
+        input: mockInput,
+        pollInput: () => mockInput.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          createdEngine = new NullEngine();
+          return createdEngine;
+        },
+        modelLoader: mockLoader,
+        progressiveLoading: true,
+        yieldFrame,
+        startInMenu: true,
+      },
+    );
+
+    // Synchronously registered and muted while loading
+    expect(debug.getActive()?.gameId).toBe(GAME_ID);
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+    expect(debug.getState()?.["coldLoadMs"]).toBeNull();
+    const loadingEl = containerNode.children.find((c) => c.dataset["overlay"] === "loading");
+    expect(loadingEl).toBeDefined();
+    expect(loadingEl?.style["display"]).toBe("flex");
+
+    const activeScene = (createdEngine as NullEngine | null)?.scenes[0] ?? null;
+    expect(activeScene).not.toBeNull();
+    expect(activeScene?.shadowsEnabled).toBe(false);
+    expect(activeScene?.activeCamera?.layerMask).toBe(0);
+    // Town geometry is still deferred at Stage 0
+    expect(activeScene?.getMeshByName("town-lawn")).toBeNull();
+
+    // Toggling input mode while loading updates overlay cleanly
+    debug.getActive()?.actions?.["setInputMode"]?.("xbox");
+    debug.getActive()?.actions?.["setInputMode"]?.(null);
+
+    // Stage 0 -> Stage 1 (GLBs load) -> Stage 2a (environment)
+    await flushNextYield();
+    await vi.waitFor(() => {
+      expect(mockLoader).toHaveBeenCalledTimes(19);
+      expect(activeScene?.getMeshByName("town-lawn")).not.toBeNull();
+    });
+
+    // Stage 2b (characters & compiled models)
+    await flushNextYield();
+    await vi.waitFor(() => {
+      expect(activeScene?.getTransformNodeByName("player-the-shape_root")).not.toBeNull();
+    });
+
+    // Stage 3 (restore render mute + 2-pass wide-FOV shader warmup)
+    await flushNextYield();
+    await vi.waitFor(() => {
+      expect(activeScene?.activeCamera?.layerMask).not.toBe(0);
+      expect(activeScene?.activeCamera?.fov).toBeCloseTo(0.96, 4);
+    });
+
+    // Final reveal yield
+    await flushNextYield();
+    await vi.waitFor(() => {
+      expect(debug.getState()?.["loading"]).toBe(false);
+    });
+
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(debug.getState()?.["loadingProgress"]).toBe(1);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    expect(debug.getState()?.["loadedModels"]).toBe(19);
+    expect(typeof debug.getState()?.["coldLoadMs"]).toBe("number");
+    expect(Number(debug.getState()?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+    expect(loadingEl?.style["display"]).toBe("none");
+
+    // CRITICAL invariant: inactive killer rigs (jason, ghost) remain lazy & uninstantiated after warmup!
+    expect(activeScene?.getTransformNodeByName("player-the-shape_root")).not.toBeNull();
+    expect(activeScene?.getTransformNodeByName("player-jason_root")).toBeNull();
+    expect(activeScene?.getTransformNodeByName("player-ghost_root")).toBeNull();
+
+    // Post-load input guard blocks confirm/cancel for 2 frames after reveal
+    nextJustPressed = { confirm: true, cancel: true };
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("menu");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Frame 3 accepts input normally
+    nextJustPressed = { confirm: true };
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+    nextJustPressed = {};
+
+    handle.dispose();
+    expect(containerNode.children.find((c) => c.dataset["overlay"] === "loading")).toBeUndefined();
+    expect(debug.getActive()).toBeNull();
+  });
+
+  it("supports cancel/pause abort to launcher while loading and cleans up on mid-load dispose", async () => {
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+
+    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
+    const mockInput: InputReader = {
+      getSnapshot: (): InputSnapshot => ({
+        held: createEmptyActionMap(),
+        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: () => false,
+      justPressed: (action) => Boolean(nextJustPressed[action]),
+    };
+
+    const neverYield = (): Promise<void> => new Promise<void>(() => {});
+    let createdEngine: NullEngine | null = null;
+    const handle = mountNightOfTheShape(
+      createFakeContainer(),
+      {
+        input: mockInput,
+        pollInput: () => mockInput.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          createdEngine = new NullEngine();
+          return createdEngine;
+        },
+        progressiveLoading: true,
+        yieldFrame: neverYield,
+      },
+    );
+
+    expect(debug.getState()?.["loading"]).toBe(true);
+    const activeScene = (createdEngine as NullEngine | null)?.scenes[0] ?? null;
+    expect(activeScene?.activeCamera?.layerMask).toBe(0);
+
+    // While debug panel is open, cancel/pause during loading must NOT exit to launcher
+    debug.getActive()?.onPanelOpenChange?.(true);
+    nextJustPressed = { cancel: true };
+    debug.invoke("stepFrame");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Closing debug panel allows cancel/pause to return to launcher immediately
+    debug.getActive()?.onPanelOpenChange?.(false);
+    nextJustPressed = { pause: true };
+    debug.invoke("stepFrame");
+    expect(returnToLauncher).toHaveBeenCalledOnce();
+    nextJustPressed = {};
+
+    // Mid-load dispose restores camera/shadows and tears down cleanly without throwing
+    handle.dispose();
+    await Promise.resolve();
+    expect(debug.getActive()).toBeNull();
+  });
+
+  it("cancels pending model loads immediately when aborting during Stage 1", async () => {
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+
+    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
+    const mockInput: InputReader = {
+      getSnapshot: (): InputSnapshot => ({
+        held: createEmptyActionMap(),
+        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: () => false,
+      justPressed: (action) => Boolean(nextJustPressed[action]),
+    };
+
+    const pendingYields: (() => void)[] = [];
+    const pendingModels: (() => void)[] = [];
+    const blockingLoader = vi.fn(
+      (_source: string | ArrayBufferView, targetScene: Scene) =>
+        new Promise<AssetContainer>((resolve) => {
+          pendingModels.push(() => {
+            const mat = new StandardMaterial("abort-mat", targetScene);
+            const mesh = new Mesh("abort-mesh", targetScene);
+            mesh.material = mat;
+            resolve({
+              materials: [mat],
+              meshes: [mesh],
+              instantiateModelsToScene: () => ({
+                rootNodes: [],
+                animationGroups: [],
+                dispose: () => {},
+              }),
+              dispose: () => {
+                mesh.dispose();
+                mat.dispose();
+              },
+            } as unknown as AssetContainer);
+          });
+        }),
+    );
+
+    const handle = mountNightOfTheShape(
+      createFakeContainer(),
+      {
+        input: mockInput,
+        pollInput: () => mockInput.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: blockingLoader,
+        progressiveLoading: true,
+        yieldFrame: () =>
+          new Promise<void>((resolve) => {
+            pendingYields.push(resolve);
+          }),
+      },
+    );
+
+    // Advance past Stage 0 yield into Stage 1 concurrent model queue (concurrency: 6 of 19)
+    await vi.waitFor(() => {
+      expect(pendingYields.length).toBeGreaterThan(0);
+    });
+    pendingYields.shift()?.();
+    await vi.waitFor(() => {
+      expect(blockingLoader).toHaveBeenCalledTimes(6);
+    });
+
+    // Cancel during loading -> startup.abort() cancels tracked model queue immediately
+    nextJustPressed = { cancel: true };
+    debug.invoke("stepFrame");
+    nextJustPressed = {};
+    expect(returnToLauncher).toHaveBeenCalledOnce();
+
+    // Settling the 6 in-flight fetches must NOT pull any of the remaining 13 models
+    for (const release of pendingModels) {
+      release();
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(blockingLoader).toHaveBeenCalledTimes(6);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+
+    handle.dispose();
   });
 });

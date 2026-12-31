@@ -1,5 +1,6 @@
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { Scene } from "@babylonjs/core/scene";
+import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
   createManagedModelAsset,
   type CompiledModelAsset,
@@ -60,15 +61,26 @@ function normalizeMaterialForScene(material: Material): void {
   }
 }
 
+export interface MecchaModelLoadProgressOptions {
+  readonly concurrency?: number;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly onModelLoaded?: (loaded: number, total: number, id: MecchaModelId, ok: boolean) => void;
+}
+
 export interface MecchaModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
   readonly onAllLoaded?: () => void;
+  /** Defaults to true. Set false when progressive startup explicitly drives `loadAll()`. */
+  readonly autoLoad?: boolean;
 }
 
 export class MecchaModelCatalog {
   private readonly assets = new Map<MecchaModelId, ManagedModelAsset>();
   private readonly loadedIds = new Set<MecchaModelId>();
   private readonly onAllLoaded: (() => void) | undefined;
+  private readonly skipRemoteLoads: boolean;
+  private activeLoadQueue: ConcurrentQueueHandle<MecchaModelId> | null = null;
+  private loadPromise: Promise<boolean> | null = null;
   private disposed = false;
   private ready = false;
 
@@ -87,7 +99,13 @@ export class MecchaModelCatalog {
 
     // In headless NullEngine unit tests without a mock loader, stay synchronous with procedural fallbacks
     const isHeadless = !scene.getEngine().getRenderingCanvas();
-    if (isHeadless && !options.loader) {
+    this.skipRemoteLoads = isHeadless && !options.loader;
+
+    if (options.autoLoad === false) {
+      return;
+    }
+
+    if (this.skipRemoteLoads) {
       this.ready = true;
       return;
     }
@@ -132,16 +150,37 @@ export class MecchaModelCatalog {
     return inst;
   }
 
-  private async loadAll(): Promise<void> {
-    await Promise.all(
-      MECCHA_MODEL_IDS.map(async (id) => {
+  private isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  loadAll(options: MecchaModelLoadProgressOptions = {}): Promise<boolean> {
+    if (this.isDisposed()) {
+      return Promise.resolve(false);
+    }
+    if (this.ready) {
+      return Promise.resolve(true);
+    }
+    if (this.skipRemoteLoads) {
+      this.ready = true;
+      this.onAllLoaded?.();
+      return Promise.resolve(true);
+    }
+    if (this.loadPromise) {
+      return this.loadPromise;
+    }
+
+    const pendingIds = MECCHA_MODEL_IDS.filter((id) => !this.loadedIds.has(id));
+    const handle = runConcurrentQueue<MecchaModelId>(
+      pendingIds,
+      async (id) => {
         const managed = this.assets.get(id);
-        if (!managed) {
-          return;
+        if (!managed || this.isDisposed()) {
+          return false;
         }
         const ok = await managed.ensureLoaded();
-        if (!ok || this.disposed) {
-          return;
+        if (!ok || this.isDisposed()) {
+          return false;
         }
         const container = managed.getContainer();
         if (container) {
@@ -153,14 +192,41 @@ export class MecchaModelCatalog {
           }
         }
         this.loadedIds.add(id);
-      }),
+        return true;
+      },
+      {
+        concurrency: options.concurrency ?? 6,
+        alreadyLoaded: this.loadedIds.size,
+        totalCount: this.assets.size,
+        isInactive: () => this.isDisposed(),
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+        ...(options.onModelLoaded ? { onItemLoaded: options.onModelLoaded } : {}),
+      },
     );
 
-    if (this.disposed) {
-      return;
-    }
-    this.ready = true;
-    this.onAllLoaded?.();
+    this.activeLoadQueue = handle;
+    const nextPromise = handle.promise.then((completed) => {
+      if (this.activeLoadQueue === handle) {
+        this.activeLoadQueue = null;
+      }
+      if (this.isDisposed() || !completed) {
+        if (this.loadPromise === nextPromise) {
+          this.loadPromise = null;
+        }
+        return false;
+      }
+      this.ready = true;
+      this.onAllLoaded?.();
+      return true;
+    });
+    this.loadPromise = nextPromise;
+    return nextPromise;
+  }
+
+  cancelLoad(): void {
+    this.activeLoadQueue?.cancel();
+    this.activeLoadQueue = null;
+    this.loadPromise = null;
   }
 
   dispose(): void {
@@ -168,6 +234,7 @@ export class MecchaModelCatalog {
       return;
     }
     this.disposed = true;
+    this.cancelLoad();
     for (const managed of this.assets.values()) {
       managed.dispose();
     }

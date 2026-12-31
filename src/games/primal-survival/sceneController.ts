@@ -3,6 +3,14 @@ import { SceneInstrumentation } from "@babylonjs/core/Instrumentation/sceneInstr
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Viewport } from "@babylonjs/core/Maths/math.viewport";
 import type { Scene } from "@babylonjs/core/scene";
+import {
+  createFrameYielder,
+  muteSceneForLoading,
+  nowPerfMs,
+  shouldUseProgressiveLoading,
+  type FrameYielder,
+  type SceneRenderMuteHandle,
+} from "../../shared/babylonLoading.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
@@ -588,12 +596,6 @@ function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value;
 }
 
-function nowPerfMs(): number {
-  return typeof performance !== "undefined" && typeof performance.now === "function"
-    ? performance.now()
-    : Date.now();
-}
-
 function computeDistanceGainScale(dist: number): number {
   if (!Number.isFinite(dist) || dist <= SPATIAL_ATTENUATION_NEAR_M) {
     return 1;
@@ -818,7 +820,8 @@ export class PrimalSceneController {
 
   // Progressive startup, shader warmup & cancellable frame-yield state
   private readonly mountStartMs: number;
-  private readonly customYieldFrame: (() => Promise<void>) | undefined;
+  private readonly frameYielder: FrameYielder;
+  private renderMuteHandle: SceneRenderMuteHandle | null = null;
   private isLoading = false;
   private sceneBuilt = true;
   private loadingState: PrimalLoadingState | null = null;
@@ -826,9 +829,6 @@ export class PrimalSceneController {
   private shaderWarmupPass: 0 | 1 | 2 = 0;
   private pendingTier2UpgradeIds: PrimalModelId[] = [];
   private tier2StreamFinalized = false;
-  private pendingYieldRafId: number | null = null;
-  private pendingYieldTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  private pendingYieldResolve: (() => void) | null = null;
 
   // Camera & visual animation state
   private elapsedSeconds = 0;
@@ -891,7 +891,9 @@ export class PrimalSceneController {
     this.viewportWidth = options.fittedWidth;
     this.viewportHeight = options.fittedHeight;
     this.mountStartMs = options.mountStartMs ?? nowPerfMs();
-    this.customYieldFrame = options.yieldFrame;
+    this.frameYielder = createFrameYielder(
+      options.yieldFrame ? { customYieldFrame: options.yieldFrame } : undefined,
+    );
 
     // Lightweight GPU draw-call instrumentation (all timing captures explicitly disabled)
     this.sceneInstrumentation = new SceneInstrumentation(options.scene);
@@ -952,14 +954,12 @@ export class PrimalSceneController {
       return this.resolveSpatialAudioForEvent(ev, snap, this.spatialMixScratch);
     };
 
-    const useProgressive =
-      options.progressiveLoading ?? Boolean(options.scene.getEngine().getRenderingCanvas());
+    const useProgressive = shouldUseProgressiveLoading(options.scene, options.progressiveLoading);
 
     if (useProgressive) {
       this.isLoading = true;
       this.sceneBuilt = false;
-      this.camera.layerMask = 0;
-      options.scene.shadowsEnabled = false;
+      this.renderMuteHandle = muteSceneForLoading(options.scene, this.camera);
       this.loadingState = {
         active: true,
         progress: 0.04,
@@ -1424,46 +1424,9 @@ export class PrimalSceneController {
     return this.disposed || scene.isDisposed || Boolean(this.context.isCancelled?.());
   }
 
-  private cancelPendingYieldFrame(): void {
-    if (this.pendingYieldRafId !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(this.pendingYieldRafId);
-    }
-    this.pendingYieldRafId = null;
-    if (this.pendingYieldTimeoutId !== null) {
-      clearTimeout(this.pendingYieldTimeoutId);
-      this.pendingYieldTimeoutId = null;
-    }
-    if (this.pendingYieldResolve) {
-      const resolve = this.pendingYieldResolve;
-      this.pendingYieldResolve = null;
-      resolve();
-    }
-  }
-
-  private yieldNextFrame(): Promise<void> {
-    if (this.customYieldFrame) {
-      return this.customYieldFrame();
-    }
-    return new Promise<void>((resolve) => {
-      if (this.disposed) {
-        resolve();
-        return;
-      }
-      this.pendingYieldResolve = resolve;
-      if (typeof requestAnimationFrame === "function") {
-        this.pendingYieldRafId = requestAnimationFrame(() => {
-          this.pendingYieldRafId = null;
-          this.pendingYieldResolve = null;
-          resolve();
-        });
-      } else {
-        this.pendingYieldTimeoutId = setTimeout(() => {
-          this.pendingYieldTimeoutId = null;
-          this.pendingYieldResolve = null;
-          resolve();
-        }, 0);
-      }
-    });
+  private restoreRenderMute(): void {
+    this.renderMuteHandle?.restore();
+    this.renderMuteHandle = null;
   }
 
   private syncHudOnly(): void {
@@ -1495,8 +1458,9 @@ export class PrimalSceneController {
   }
 
   private async runProgressiveStartup(scene: Scene): Promise<void> {
-    const yieldFrame = (): Promise<void> => this.yieldNextFrame();
     const isCancelled = (): boolean => this.isStartupCancelled(scene);
+    const yieldFrame = (): Promise<void> =>
+      isCancelled() ? Promise.resolve() : this.frameYielder.yieldFrame();
     const clearShaderWarmup = (): void => {
       this.shaderWarmupPass = 0;
       this.worldBuilder.setShaderWarmupActive(false);
@@ -1722,8 +1686,7 @@ export class PrimalSceneController {
 
       // Stage 5 (0.92 -> 1.00): 2-pass wide-FOV 360° shader warmup behind opaque loading overlay
       this.setLoadingProgress(0.94, "COMPILING SHADERS", "Warming forward island shaders...");
-      this.camera.layerMask = 0x0fffffff;
-      scene.shadowsEnabled = true;
+      this.restoreRenderMute();
       this.shaderWarmupPass = 1;
       this.worldBuilder.setShaderWarmupActive(true);
       this.entities3d.setShaderWarmupViewmodelVisible(true);
@@ -1766,8 +1729,7 @@ export class PrimalSceneController {
       // while the player interacts with the Title Screen or explores South Beach.
       void this.runBackgroundTier2Streaming(scene);
     } catch {
-      this.camera.layerMask = 0x0fffffff;
-      scene.shadowsEnabled = true;
+      this.restoreRenderMute();
       clearShaderWarmup();
       if (!isCancelled()) {
         let readyForFallback = this.sceneBuilt;
@@ -1834,7 +1796,7 @@ export class PrimalSceneController {
         const budgetMs = this.lastSnapshot.mode === "playing" ? 4 : Number.POSITIVE_INFINITY;
         this.flushPendingTier2Upgrades(budgetMs);
         if (this.pendingTier2UpgradeIds.length > 0) {
-          await this.yieldNextFrame();
+          await this.frameYielder.yieldFrame();
         }
       }
 
@@ -5178,12 +5140,11 @@ export class PrimalSceneController {
       return;
     }
     this.disposed = true;
-    this.cancelPendingYieldFrame();
+    this.frameYielder.cancel();
     this.isLoading = false;
     this.loadingState = null;
     this.pendingTier2UpgradeIds.length = 0;
-    this.camera.layerMask = 0x0fffffff;
-    this.scene.shadowsEnabled = true;
+    this.restoreRenderMute();
     this.shaderWarmupPass = 0;
     this.debugPanelPaused = false;
     this.frozen = false;

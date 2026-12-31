@@ -26,6 +26,11 @@ import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline";
 import type { Scene } from "@babylonjs/core/scene";
+import {
+  runWideFovShaderWarmup,
+  type ConcurrentQueueHandle,
+  type WideFovWarmupPose,
+} from "../../shared/babylonLoading.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import {
   getFloorHeightAt,
@@ -45,7 +50,12 @@ import {
 } from "./config.ts";
 import { buildLevelEnvironment, type LevelEnvironmentInstance } from "./levelEnvironments.ts";
 import type { LevelDefinition } from "./levels.ts";
-import { BarModelCatalog, markFrozenMaterialsLightDirty } from "./modelCatalog.ts";
+import {
+  BarModelCatalog,
+  markFrozenMaterialsLightDirty,
+  type BarModelCatalogLoadOptions,
+  type BarModelId,
+} from "./modelCatalog.ts";
 import type {
   BrawlSimulation,
   BrawlStateSnapshot,
@@ -61,6 +71,7 @@ import {
 
 export interface BarWorldRendererOptions {
   readonly modelLoader?: ModelContainerLoader;
+  readonly deferBuild?: boolean;
 }
 
 export interface BarWorldStats {
@@ -268,6 +279,22 @@ const BASE_CAMERA_FOV = 0.96;
 const BERSERK_CAMERA_FOV = 1.08;
 const SMITE_DURATION_SEC = 0.65;
 const SHOCKWAVE_DURATION_SEC = 0.42;
+const STARTUP_WARMUP_POSES: readonly WideFovWarmupPose[] = [
+  {
+    x: -7.5,
+    y: 4.2,
+    z: -9.5,
+    yaw: Math.atan2(11.5, 17.0),
+    pitch: Math.atan2(2.8, Math.hypot(11.5, 17.0)),
+  },
+  {
+    x: 7.5,
+    y: 4.2,
+    z: 9.5,
+    yaw: Math.atan2(-11.5, -17.0),
+    pitch: Math.atan2(2.8, Math.hypot(11.5, 17.0)),
+  },
+];
 
 const ZERO_SCALE_VEC = new Vector3(0, 0, 0);
 const IDENTITY_QUAT = Quaternion.Identity();
@@ -1018,13 +1045,17 @@ export class BarWorldRenderer {
   private readonly zoneLightColors: Record<BarZone, Color3>;
 
   // Post-processing, IBL & PCF Shadows (guarded when headless NullEngine)
-  private readonly renderPipeline: DefaultRenderingPipeline | null = null;
-  private readonly shadowGenerator: ShadowGenerator | null = null;
+  private renderPipeline: DefaultRenderingPipeline | null = null;
+  private shadowGenerator: ShadowGenerator | null = null;
   private envCubeTexture: RawCubeTexture | null = null;
   private splatterTexture: DynamicTexture | null = null;
   private slashArcTexture: DynamicTexture | null = null;
   private smitePlasmaTexture: DynamicTexture | null = null;
   private contactShadowTexture: DynamicTexture | null = null;
+  private postProcessInitialized = false;
+  private lightingAndFighterAssetsInitialized = false;
+  private vfxTexturesInitialized = false;
+  private initialBuildComplete = false;
 
   // Persistent resource tracking (level architecture lives in `levelEnv` for zero-leak swaps)
   private readonly materials: StandardMaterial[] = [];
@@ -1033,7 +1064,7 @@ export class BarWorldRenderer {
   private activeLevelId: LevelId;
 
   // Dynamic entity visual registries
-  private readonly fighterSharedAssets: VoxelFighterSharedAssets;
+  private fighterSharedAssets: VoxelFighterSharedAssets | null = null;
   private readonly fighters = new Map<string, VoxelFighterRig>();
   private readonly pickups = new Map<string, PickupVisual>();
   private readonly projectiles = new Map<string, ProjectileVisual>();
@@ -1059,6 +1090,7 @@ export class BarWorldRenderer {
   private readonly mooseGlintRing: Mesh;
 
   // Grounded contact shadow discs under fighters (1 draw call via ThinInstance, dirty-tracked)
+  private readonly contactMat: StandardMaterial;
   private readonly contactShadowProto: Mesh;
   private readonly contactShadowMatrices: Float32Array;
   private readonly contactShadowCacheX = new Int32Array(MAX_CONTACT_SHADOWS);
@@ -1114,6 +1146,7 @@ export class BarWorldRenderer {
   private voxelsColorDirty = false;
 
   // 560-slot ThinInstance flush jagged crimson floor/wall/tabletop blood splatters
+  private readonly decalMat: StandardMaterial;
   private readonly decalProto: Mesh;
   private readonly decalMatrices: Float32Array;
   private readonly decalColors: Float32Array;
@@ -1225,37 +1258,14 @@ export class BarWorldRenderer {
     this.fxFlashLight.range = 20.0;
     this.fxFlashLight.setEnabled(false);
 
+    const deferBuild = options.deferBuild === true;
+
     this.zoneLightColors = {
       "main-hall": Color3.White(),
       stage: Color3.White(),
       mezzanine: Color3.White(),
       backroom: Color3.White(),
     };
-
-    // ---- ACES Tone Mapping + Half-Res Bloom Pipeline & PCF Shadows (WebGL2 only) ----
-    if (!this.isHeadless) {
-      const pipeline = new DefaultRenderingPipeline("bar-default-pipeline", true, scene, [
-        this.camera,
-      ]);
-      pipeline.samples = 1;
-      pipeline.fxaaEnabled = false;
-      pipeline.imageProcessingEnabled = true;
-      pipeline.imageProcessing.toneMappingEnabled = true;
-      pipeline.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-      pipeline.bloomEnabled = true;
-      pipeline.bloomScale = 0.5;
-      this.renderPipeline = pipeline;
-
-      const sg = new ShadowGenerator(1024, this.keyLight);
-      sg.usePercentageCloserFiltering = true;
-      sg.filteringQuality = ShadowGenerator.QUALITY_LOW;
-      sg.bias = 0.0012;
-      sg.normalBias = 0.015;
-      sg.darkness = 0.35;
-      this.shadowGenerator = sg;
-    }
-
-    this.applyLevelLighting(sim.level, true);
 
     // Shared 6-light materials & 1-draw-call instanced prototypes for fallback weapons & destructibles
     this.fallbackWeaponMat = this.makeMat("bar-wp-fallback", "#9BA2AB", 6);
@@ -1304,40 +1314,27 @@ export class BarWorldRenderer {
     this.destructibleGlassProto.isPickable = false;
     this.destructibleGlassProto.isVisible = false;
 
-    // Shared frozen materials & wound prototypes for all 22-24 voxel fighters
-    this.fighterSharedAssets = new VoxelFighterSharedAssets(scene);
-
     // ---- Model Catalog (lazily loads active level's .glb models) ----
     this.catalog = new BarModelCatalog(scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
       initialLevelId: this.activeLevelId,
+      autoLoad: !deferBuild,
       onAllLoaded: () => {
-        if (!this.disposed) {
+        if (!this.disposed && this.initialBuildComplete) {
           this.upgradeLoadedModels();
         }
       },
     });
 
-    // ---- Build Active Level 3D Architecture ----
-    this.levelEnv = buildLevelEnvironment(sim.level, scene, this.catalog);
-
     // ---- Grounded Fighter Contact-Shadow Discs (1 draw call via ThinInstance) ----
-    const contactMat = new StandardMaterial("fighter-contact-shadow-mat", scene);
-    contactMat.diffuseColor = new Color3(0.015, 0.012, 0.018);
-    contactMat.emissiveColor = new Color3(0.008, 0.006, 0.01);
-    contactMat.specularColor = new Color3(0, 0, 0);
-    contactMat.disableLighting = true;
-    contactMat.disableDepthWrite = true;
-    contactMat.zOffset = -1;
-    if (canCreateDynamicTexture(scene)) {
-      this.contactShadowTexture = createContactShadowTexture(scene);
-      contactMat.diffuseTexture = this.contactShadowTexture;
-      contactMat.useAlphaFromDiffuseTexture = true;
-    } else {
-      contactMat.alpha = 0.56;
-    }
-    contactMat.freeze();
-    this.materials.push(contactMat);
+    this.contactMat = new StandardMaterial("fighter-contact-shadow-mat", scene);
+    this.contactMat.diffuseColor = new Color3(0.015, 0.012, 0.018);
+    this.contactMat.emissiveColor = new Color3(0.008, 0.006, 0.01);
+    this.contactMat.specularColor = new Color3(0, 0, 0);
+    this.contactMat.disableLighting = true;
+    this.contactMat.disableDepthWrite = true;
+    this.contactMat.zOffset = -1;
+    this.materials.push(this.contactMat);
 
     this.contactShadowProto = CreateDisc(
       "fighter-contact-shadow-proto",
@@ -1345,7 +1342,7 @@ export class BarWorldRenderer {
       scene,
     );
     this.contactShadowProto.rotation.x = Math.PI * 0.5;
-    this.contactShadowProto.material = contactMat;
+    this.contactShadowProto.material = this.contactMat;
     this.contactShadowProto.isPickable = false;
     this.contactShadowProto.alwaysSelectAsActiveMesh = true;
     this.contactShadowMatrices = new Float32Array(MAX_CONTACT_SHADOWS * 16);
@@ -1396,10 +1393,6 @@ export class BarWorldRenderer {
     this.fpSlashArcMat.backFaceCulling = false;
     this.fpSlashArcMat.disableDepthWrite = true;
     this.fpSlashArcMat.alphaMode = Constants.ALPHA_COMBINE;
-    if (canCreateDynamicTexture(scene)) {
-      this.slashArcTexture = createSlashCrescentTexture(scene);
-      this.fpSlashArcMat.opacityTexture = this.slashArcTexture;
-    }
     this.fpSlashArcMesh = CreatePlane(
       "fp-slash-arc-ribbon",
       { width: 0.48, height: 0.16 },
@@ -1519,21 +1512,13 @@ export class BarWorldRenderer {
     this.voxelProto.setEnabled(false);
 
     // ---- 720-Slot ThinInstance Flush Glossy Crimson Voxel Blood Pools (V6, 6-light rig) ----
-    const hasBloodTex = canCreateDynamicTexture(scene);
-    const decalMat = this.makeMat("vfx-decal-mat", hasBloodTex ? "#FFFFFF" : "#D8141A", 6);
-    decalMat.emissiveColor = new Color3(0.14, 0.008, 0.01);
-    decalMat.specularColor = new Color3(0.72, 0.24, 0.24);
-    decalMat.specularPower = 72;
-    decalMat.zOffset = -2;
-    if (hasBloodTex) {
-      this.splatterTexture = createVoxelBloodSplatterTexture(scene);
-      decalMat.diffuseTexture = this.splatterTexture;
-      decalMat.useAlphaFromDiffuseTexture = true;
-      decalMat.alphaCutOff = 0.4;
-    }
-    decalMat.freeze();
+    this.decalMat = this.makeMat("vfx-decal-mat", "#D8141A", 6);
+    this.decalMat.emissiveColor = new Color3(0.14, 0.008, 0.01);
+    this.decalMat.specularColor = new Color3(0.72, 0.24, 0.24);
+    this.decalMat.specularPower = 72;
+    this.decalMat.zOffset = -2;
     this.decalProto = CreateBox("vfx-decal-proto", { width: 1, height: 0.0022, depth: 1 }, scene);
-    this.decalProto.material = decalMat;
+    this.decalProto.material = this.decalMat;
     this.decalProto.isPickable = false;
     this.decalProto.alwaysSelectAsActiveMesh = true;
 
@@ -1680,10 +1665,6 @@ export class BarWorldRenderer {
     this.smiteOuterMat.alphaMode = Constants.ALPHA_ADD;
     this.smiteOuterMat.disableDepthWrite = true;
     this.smiteOuterMat.backFaceCulling = false;
-    if (canCreateDynamicTexture(scene)) {
-      this.smitePlasmaTexture = createSmitePlasmaTexture(scene);
-      this.smiteOuterMat.opacityTexture = this.smitePlasmaTexture;
-    }
     this.smiteOuterMesh = CreateCylinder(
       "vfx-smite-outer",
       { height: 11.0, diameter: 1.12, tessellation: 12 },
@@ -1721,20 +1702,228 @@ export class BarWorldRenderer {
     this.smiteGroundRing.material = this.smiteArcMat;
     this.smiteGroundRing.isPickable = false;
 
-    // Spawn initial voxel fighters, destructible props & world pickups immediately
-    this.rebuildDynamicEntities();
-    this.lastWorldRevision = sim.worldRevision;
+    if (!deferBuild) {
+      this.initPostProcessAndShadows();
+      this.initLightingAndFighterAssets();
+      this.initVfxDynamicTextures();
+      this.buildInitialLevelEnvironment();
+      this.rebuildDynamicEntities();
+      this.lastWorldRevision = sim.worldRevision;
+      this.initialBuildComplete = true;
 
-    if (this.catalog.isReady()) {
-      this.upgradeLoadedModels();
+      if (this.catalog.isReady()) {
+        this.upgradeLoadedModels(false);
+      }
+
+      // Pre-warm 5/6-light shader permutations once at startup so first Berserk/Smite/gunshot never hitches
+      this.prewarmDynamicFxLightShaders();
     }
-
-    // Pre-warm 5/6-light shader permutations once at startup so first Berserk/Smite/gunshot never hitches
-    this.prewarmDynamicFxLightShaders();
   }
 
   getCamera(): FreeCamera {
     return this.camera;
+  }
+
+  getTotalModelCount(): number {
+    return this.catalog.totalCount;
+  }
+
+  getLoadedModelCount(): number {
+    return this.catalog.loadedModelCount;
+  }
+
+  /**
+   * Starts active-level 3D .glb model loading via concurrency-limited queue for progressive startup.
+   */
+  startInitialModelLoad(
+    options: BarModelCatalogLoadOptions = {},
+  ): ConcurrentQueueHandle<BarModelId> {
+    return this.catalog.startActiveLevelLoad({
+      notifyOnComplete: false,
+      ...options,
+    });
+  }
+
+  /**
+   * Progressive Stage 1A: Creates DefaultRenderingPipeline (ACES + half-res bloom) and 1024px PCF ShadowGenerator.
+   */
+  initPostProcessAndShadows(): void {
+    if (this.disposed || this.postProcessInitialized) {
+      return;
+    }
+    this.postProcessInitialized = true;
+    if (this.isHeadless) {
+      return;
+    }
+
+    const pipeline = new DefaultRenderingPipeline("bar-default-pipeline", true, this.scene, [
+      this.camera,
+    ]);
+    pipeline.samples = 1;
+    pipeline.fxaaEnabled = false;
+    pipeline.imageProcessingEnabled = true;
+    pipeline.imageProcessing.toneMappingEnabled = true;
+    pipeline.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
+    pipeline.bloomEnabled = true;
+    pipeline.bloomScale = 0.5;
+    this.renderPipeline = pipeline;
+
+    const sg = new ShadowGenerator(1024, this.keyLight);
+    sg.usePercentageCloserFiltering = true;
+    sg.filteringQuality = ShadowGenerator.QUALITY_LOW;
+    sg.bias = 0.0012;
+    sg.normalBias = 0.015;
+    sg.darkness = 0.35;
+    this.shadowGenerator = sg;
+  }
+
+  /**
+   * Progressive Stage 1B: Applies scenario lighting + procedural RawCubeTexture IBL and builds shared fighter assets.
+   */
+  initLightingAndFighterAssets(): void {
+    if (this.disposed || this.lightingAndFighterAssetsInitialized) {
+      return;
+    }
+    this.lightingAndFighterAssetsInitialized = true;
+    this.applyLevelLighting(this.sim.level, true);
+    this.fighterSharedAssets = new VoxelFighterSharedAssets(this.scene);
+  }
+
+  /**
+   * Progressive Stage 1C: Generates the 4 VFX DynamicTextures (contact shadow, slash crescent,
+   * voxel blood splatter, and Smite plasma sheath) and freezes their static materials.
+   */
+  initVfxDynamicTextures(): void {
+    if (this.disposed || this.vfxTexturesInitialized) {
+      return;
+    }
+    this.vfxTexturesInitialized = true;
+    const hasDynamicTex = canCreateDynamicTexture(this.scene);
+
+    if (hasDynamicTex) {
+      this.contactShadowTexture = createContactShadowTexture(this.scene);
+      this.contactMat.diffuseTexture = this.contactShadowTexture;
+      this.contactMat.useAlphaFromDiffuseTexture = true;
+    } else {
+      this.contactMat.alpha = 0.56;
+    }
+    this.contactMat.freeze();
+
+    if (hasDynamicTex) {
+      this.slashArcTexture = createSlashCrescentTexture(this.scene);
+      this.fpSlashArcMat.opacityTexture = this.slashArcTexture;
+    }
+
+    if (hasDynamicTex) {
+      this.decalMat.diffuseColor = Color3.White();
+      this.splatterTexture = createVoxelBloodSplatterTexture(this.scene);
+      this.decalMat.diffuseTexture = this.splatterTexture;
+      this.decalMat.useAlphaFromDiffuseTexture = true;
+      this.decalMat.alphaCutOff = 0.4;
+    }
+    this.decalMat.freeze();
+
+    if (hasDynamicTex) {
+      this.smitePlasmaTexture = createSmitePlasmaTexture(this.scene);
+      this.smiteOuterMat.opacityTexture = this.smitePlasmaTexture;
+    }
+  }
+
+  /**
+   * Progressive Stage 2A: Builds the active scenario's 3D architecture & static landmarks.
+   */
+  buildInitialLevelEnvironment(): void {
+    if (this.disposed || this.levelEnv) {
+      return;
+    }
+    this.levelEnv = buildLevelEnvironment(this.sim.level, this.scene, this.catalog);
+    this.mooseGlintRing.setEnabled(this.activeLevelId === "biker-bar");
+  }
+
+  /**
+   * Progressive Stage 2B: Spawns a chunk of articulated VoxelFighterRigs across yielded frames.
+   * Returns the next patron index after spawning up to `count` fighters.
+   */
+  spawnFightersBatch(startIndex: number, count: number): number {
+    if (this.disposed) {
+      return this.sim.patrons.length;
+    }
+    const sharedAssets =
+      this.fighterSharedAssets ??
+      (this.fighterSharedAssets = new VoxelFighterSharedAssets(this.scene));
+    const safeStart = Math.max(0, Math.floor(startIndex));
+    const safeCount = Math.max(1, Math.floor(count));
+    const end = Math.min(this.sim.patrons.length, safeStart + safeCount);
+    for (let i = safeStart; i < end; i += 1) {
+      const patron = this.sim.patrons[i];
+      if (!patron || this.fighters.has(patron.id)) {
+        continue;
+      }
+      const rig = new VoxelFighterRig(this.scene, patron, sharedAssets);
+      rig.update(patron, this.catalog, this.animTime, this.sim.brawlActive);
+      this.fighters.set(patron.id, rig);
+    }
+    return end;
+  }
+
+  /**
+   * Progressive Stage 2C: Finalizes destructible props, contact shadows, and PCF shadow caster lists.
+   */
+  finalizeInitialEntities(): void {
+    if (this.disposed || this.initialBuildComplete) {
+      return;
+    }
+    this.syncDestructibleProps();
+    this.contactShadowsDirty = true;
+    this.lastContactShadowCount = -1;
+    this.refreshShadowCastersAndReceivers();
+    this.lastWorldRevision = this.sim.worldRevision;
+    this.initialBuildComplete = true;
+  }
+
+  /**
+   * Progressive Stage 4: Runs after render muting is restored. Pre-warms 5/6-light shader
+   * permutations and sweeps a 2-pass wide-FOV camera warmup from opposite roadhouse corners,
+   * then restores the exact initial camera pose and `animTime = 0`.
+   */
+  runStartupShaderWarmup(snapshot: BrawlStateSnapshot): void {
+    if (this.disposed || !this.initialBuildComplete) {
+      return;
+    }
+    this.sync(snapshot, [], 0);
+    this.prewarmDynamicFxLightShaders();
+
+    runWideFovShaderWarmup(this.scene, this.camera, {
+      warmupFov: 1.55,
+      poses: STARTUP_WARMUP_POSES,
+      onAfterRestore: () => {
+        this.animTime = 0;
+        this.camera.fov = BASE_CAMERA_FOV;
+        this.camera.upVector.set(0, 1, 0);
+        this.updateCamera(snapshot, snapshot.isCrouching, snapshot.hitstopRemainingSec, 0);
+      },
+    });
+  }
+
+  /**
+   * Idempotent fallback helper used by error-recovery paths to guarantee the renderer is fully built.
+   */
+  ensureFallbackBuildComplete(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.initPostProcessAndShadows();
+    this.initLightingAndFighterAssets();
+    this.initVfxDynamicTextures();
+    this.buildInitialLevelEnvironment();
+    if (!this.initialBuildComplete) {
+      this.spawnFightersBatch(0, Math.max(1, this.sim.patrons.length));
+      this.finalizeInitialEntities();
+    }
+    if (this.catalog.isReady()) {
+      this.upgradeLoadedModels(false);
+    }
+    this.prewarmDynamicFxLightShaders();
   }
 
   getStats(): BarWorldStats {
@@ -1882,7 +2071,7 @@ export class BarWorldRenderer {
   }
 
   sync(snapshot: BrawlStateSnapshot, events: readonly SimEvent[], dtSec: number): void {
-    if (this.disposed) {
+    if (this.disposed || !this.initialBuildComplete) {
       return;
     }
 
@@ -3012,8 +3201,11 @@ export class BarWorldRenderer {
         rig.dispose();
       }
       this.fighters.clear();
+      const sharedAssets =
+        this.fighterSharedAssets ??
+        (this.fighterSharedAssets = new VoxelFighterSharedAssets(this.scene));
       for (const patron of this.sim.patrons) {
-        const rig = new VoxelFighterRig(this.scene, patron, this.fighterSharedAssets);
+        const rig = new VoxelFighterRig(this.scene, patron, sharedAssets);
         rig.update(patron, this.catalog, this.animTime, this.sim.brawlActive);
         this.fighters.set(patron.id, rig);
       }
@@ -3038,7 +3230,10 @@ export class BarWorldRenderer {
     this.refreshShadowCastersAndReceivers();
   }
 
-  private upgradeLoadedModels(): void {
+  upgradeLoadedModels(prewarmShaders = true): void {
+    if (this.disposed) {
+      return;
+    }
     this.levelEnv?.upgradeCompiledModels(this.catalog);
 
     for (const [, visual] of this.pickups) {
@@ -3073,7 +3268,9 @@ export class BarWorldRenderer {
     }
 
     this.refreshShadowCastersAndReceivers();
-    this.prewarmDynamicFxLightShaders();
+    if (prewarmShaders) {
+      this.prewarmDynamicFxLightShaders();
+    }
   }
 
   private createFallbackWeaponBox(name: string, weaponId: PickupWeaponId): InstancedMesh {
@@ -4677,7 +4874,10 @@ export class BarWorldRenderer {
       rig.dispose();
     }
     this.fighters.clear();
-    this.fighterSharedAssets.dispose();
+    if (this.fighterSharedAssets) {
+      this.fighterSharedAssets.dispose();
+      this.fighterSharedAssets = null;
+    }
 
     for (const [, visual] of this.pickups) {
       this.disposePickupVisual(visual);

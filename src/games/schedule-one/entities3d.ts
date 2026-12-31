@@ -242,6 +242,10 @@ function getPlantStageScale(pot: GrowPotState): number {
   return 1.0;
 }
 
+export interface ScheduleOneEntities3DOptions {
+  readonly deferBuild?: boolean;
+}
+
 export class ScheduleOneEntities3D {
   private readonly scene: Scene;
   private readonly catalog: ScheduleOneModelCatalog;
@@ -254,7 +258,7 @@ export class ScheduleOneEntities3D {
   private readonly stationRigs: StationRig[] = [];
   private readonly customerRigs = new Map<string, CustomerRig>();
   private readonly officerRigs = new Map<string, PoliceOfficerRig>();
-  private readonly cruiserRig: CruiserRig;
+  private cruiserRig: CruiserRig | null = null;
   private readonly particles: ParticleSlot[] = [];
   private readonly particleMats: Record<ParticleColorKey, StandardMaterial>;
   private particleCursor = 0;
@@ -292,9 +296,15 @@ export class ScheduleOneEntities3D {
   private animTime = 0;
   private lastVisibleCustomers = 0;
   private lastMutatedCustomers = 0;
+  private built = false;
   private disposed = false;
 
-  constructor(scene: Scene, camera: Camera, catalog: ScheduleOneModelCatalog) {
+  constructor(
+    scene: Scene,
+    camera: Camera,
+    catalog: ScheduleOneModelCatalog,
+    options: ScheduleOneEntities3DOptions = {},
+  ) {
     this.scene = scene;
     this.catalog = catalog;
     this.entitiesRoot = new TransformNode("schedule-one-entities", scene);
@@ -328,6 +338,25 @@ export class ScheduleOneEntities3D {
     this.vmTintMat = this.makeMat("vm-tint", "#4ade80", 4);
     this.vmBudMat = this.makeMat("vm-bud", "#4ade80", 4);
 
+    // Build camera-parented first-person viewmodel root hierarchy
+    this.viewmodelRoot = new TransformNode("fp-viewmodel-root", scene);
+    this.viewmodelRoot.parent = camera;
+    this.handItemRoot = new TransformNode("fp-hand-item-root", scene);
+    this.handItemRoot.parent = this.viewmodelRoot;
+    this.skateDeckRoot = new TransformNode("fp-skate-deck-root", scene);
+    this.skateDeckRoot.parent = this.viewmodelRoot;
+
+    if (!options.deferBuild) {
+      this.build();
+    }
+  }
+
+  public build(): void {
+    if (this.disposed || this.built) {
+      return;
+    }
+    this.built = true;
+
     // Build all persistent world entity rigs
     this.buildGrowPots();
     this.buildStations();
@@ -335,14 +364,6 @@ export class ScheduleOneEntities3D {
     this.buildPoliceOfficers();
     this.cruiserRig = this.buildPoliceCruiser();
     this.buildParticlePool();
-
-    // Build camera-parented first-person viewmodel rig
-    this.viewmodelRoot = new TransformNode("fp-viewmodel-root", scene);
-    this.viewmodelRoot.parent = camera;
-    this.handItemRoot = new TransformNode("fp-hand-item-root", scene);
-    this.handItemRoot.parent = this.viewmodelRoot;
-    this.skateDeckRoot = new TransformNode("fp-skate-deck-root", scene);
-    this.skateDeckRoot.parent = this.viewmodelRoot;
     this.buildViewmodelRig();
 
     // Swap in any already-loaded compiled .glb models
@@ -1569,7 +1590,7 @@ export class ScheduleOneEntities3D {
   }
 
   refreshCompiledModels(): void {
-    if (this.disposed) {
+    if (this.disposed || !this.built) {
       return;
     }
 
@@ -1656,7 +1677,11 @@ export class ScheduleOneEntities3D {
     }
 
     // 3. Police Cruiser
-    if (!this.cruiserRig.usingCompiled && this.catalog.isLoaded("police-cruiser")) {
+    if (
+      this.cruiserRig &&
+      !this.cruiserRig.usingCompiled &&
+      this.catalog.isLoaded("police-cruiser")
+    ) {
       const inst = this.catalog.instantiate("police-cruiser", {
         namePrefix: "cruiser-glb",
       });
@@ -1797,7 +1822,7 @@ export class ScheduleOneEntities3D {
   }
 
   triggerEvents(events: readonly SimEvent[]): void {
-    if (this.disposed) {
+    if (this.disposed || !this.built) {
       return;
     }
     for (const ev of events) {
@@ -1826,7 +1851,7 @@ export class ScheduleOneEntities3D {
   }
 
   sync(snapshot: ScheduleOneSnapshot, dtSeconds: number): void {
-    if (this.disposed) {
+    if (this.disposed || !this.built) {
       return;
     }
     const dt = Math.max(0, Math.min(0.1, dtSeconds));
@@ -2146,6 +2171,9 @@ export class ScheduleOneEntities3D {
     }
 
     // 2. Patrolling Police Cruiser
+    if (!this.cruiserRig) {
+      return;
+    }
     const cruiser = snapshot.policeCruiser;
     this.cruiserRig.root.position.set(cruiser.x, 0, cruiser.z);
     this.cruiserRig.root.rotation.y = cruiser.yaw;
@@ -2424,12 +2452,15 @@ export class ScheduleOneEntities3D {
     }
     this.officerRigs.clear();
 
-    this.cruiserRig.instance?.dispose();
-    for (const fb of this.cruiserRig.fallbacks) {
-      if (!fb.isDisposed()) fb.dispose();
+    if (this.cruiserRig) {
+      this.cruiserRig.instance?.dispose();
+      for (const fb of this.cruiserRig.fallbacks) {
+        if (!fb.isDisposed()) fb.dispose();
+      }
+      this.cruiserRig.fallbacks = [];
+      this.cruiserRig.root.dispose();
+      this.cruiserRig = null;
     }
-    this.cruiserRig.fallbacks = [];
-    this.cruiserRig.root.dispose();
 
     this.vmWaterCanInstance?.dispose();
     this.vmShearsInstance?.dispose();

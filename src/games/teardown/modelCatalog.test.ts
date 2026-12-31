@@ -139,4 +139,83 @@ describe("TeardownModelCatalog", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("supports deferred autoLoad: false with concurrent loadModels(), progress callbacks, and cancellation", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+    const progressEvents: Array<{ loaded: number; total: number; ok: boolean }> = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const mockLoader = vi.fn(async (_source: string | ArrayBufferView, targetScene: Scene) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      const mesh = new Mesh("deferred-mesh", targetScene);
+      return {
+        materials: [],
+        meshes: [mesh],
+        dispose: () => {
+          mesh.dispose();
+        },
+      } as unknown as AssetContainer;
+    });
+
+    const catalog = new TeardownModelCatalog(scene, {
+      loader: mockLoader,
+      autoLoad: false,
+      onAllLoaded,
+    });
+    expect(catalog.areModelsReady()).toBe(false);
+    expect(mockLoader).not.toHaveBeenCalled();
+
+    const handle = catalog.loadModels({
+      concurrency: 3,
+      onModelLoaded: (loaded, total, _id, ok) => {
+        progressEvents.push({ loaded, total, ok });
+      },
+    });
+    // Second call while active returns the same queue handle
+    expect(catalog.loadModels()).toBe(handle);
+
+    const completed = await handle.promise;
+    expect(completed).toBe(true);
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.getLoadedModelCount()).toBe(12);
+    expect(maxInFlight).toBeLessThanOrEqual(3);
+    expect(progressEvents).toHaveLength(12);
+    expect(progressEvents[11]).toEqual({ loaded: 12, total: 12, ok: true });
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    // Already ready short-circuits cleanly
+    const repeat = catalog.loadModels();
+    expect(await repeat.promise).toBe(true);
+
+    catalog.dispose();
+    // Disposed catalog returns false cleanly
+    expect(await catalog.loadModels().promise).toBe(false);
+
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("short-circuits loadModels() on headless NullEngine when autoLoad is false without a loader", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+
+    const catalog = new TeardownModelCatalog(scene, { autoLoad: false, onAllLoaded });
+    expect(catalog.areModelsReady()).toBe(false);
+
+    const handle = catalog.loadModels();
+    expect(await handle.promise).toBe(true);
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

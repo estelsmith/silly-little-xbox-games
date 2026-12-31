@@ -13,6 +13,15 @@ import type { SubMesh } from "@babylonjs/core/Meshes/subMesh";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import { PostProcess } from "@babylonjs/core/PostProcesses/postProcess";
 import type { Scene } from "@babylonjs/core/scene";
+import {
+  createFrameYielder,
+  muteSceneForLoading,
+  nowPerfMs,
+  shouldUseProgressiveLoading,
+  type ConcurrentQueueHandle,
+  type FrameYielder,
+  type SceneRenderMuteHandle,
+} from "../../shared/babylonLoading.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import { isXboxHostApp } from "../../shared/hostBridge.ts";
 import type { InputBinding, InputSnapshot } from "../../shared/input.ts";
@@ -56,7 +65,12 @@ import {
 import { ToxicEntitiesRenderer, type VehicleCabCameraPose } from "./entities3d.ts";
 import { createGoreTexturePack, type GoreTexturePack } from "./goreTextures.ts";
 import { SludgeSquadHud } from "./hud.ts";
-import { ToxicModelCatalog } from "./modelCatalog.ts";
+import {
+  TIER1_HUB_MODEL_IDS,
+  TOXIC_MODEL_IDS,
+  ToxicModelCatalog,
+  type CatalogModelId,
+} from "./modelCatalog.ts";
 import { SludgeSquadSimulation } from "./simulation.ts";
 import {
   isMorphUnlocked,
@@ -168,8 +182,26 @@ export interface SludgePerfSampleReport {
   readonly samples: readonly SludgePerfSample[];
 }
 
-function nowPerfMs(): number {
-  return typeof performance !== "undefined" ? performance.now() : Date.now();
+const MODEL_LABEL_ACRONYMS: Readonly<Record<string, string>> = {
+  hmg: "HMG",
+  npc: "NPC",
+  smg: "SMG",
+};
+
+function formatModelDisplayName(id: string): string {
+  const parts = id.split("-").filter((part) => part.length > 0 && part !== "vm");
+  if (parts.length === 0) {
+    return id;
+  }
+  return parts
+    .map((part) => {
+      const acronym = MODEL_LABEL_ACRONYMS[part];
+      if (acronym) {
+        return acronym;
+      }
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join(" ");
 }
 
 function computePercentiles(values: readonly number[]): SludgePerfPercentiles {
@@ -248,8 +280,186 @@ void main(void) {
 }
 `;
 
-/** Longest time the loading screen waits for combat sounds that are still downloading. */
-const COMBAT_AUDIO_WAIT_MAX_MS = 8000;
+/** Longest time the loading screen waits for compact Hub boot audio that is still downloading. */
+const COMBAT_AUDIO_WAIT_MAX_MS = 2500;
+const TIER1_MODEL_CONCURRENCY = 6;
+const TIER2_MODEL_CONCURRENCY = 4;
+const TIER2_UPGRADE_BUDGET_MS = 4;
+
+const WEAPON_TO_MODEL_ID: Readonly<Record<WeaponId, CatalogModelId>> = {
+  "assault-rifle": "assault-rifle",
+  "holo-shotgun": "holo-shotgun",
+  "keris-smg": "vm-smg",
+  "mk110-sniper": "vm-sniper",
+  "casull-revolver": "vm-sidearm",
+  flamethrower: "flamethrower",
+  "thumper-gl": "vm-thumper",
+};
+
+const MELEE_TO_MODEL_ID: Readonly<Record<MeleeWeaponId, CatalogModelId>> = {
+  "wonderboy-bat": "wonderboy-bat",
+  katana: "vm-katana",
+  "fire-axe": "vm-fire-axe",
+};
+
+const THROWABLE_TO_MODEL_ID: Readonly<Record<ThrowableKind, CatalogModelId>> = {
+  frag: "frag-grenade",
+  molotov: "throwable-molotov",
+  "bait-grenade": "throwable-bait",
+};
+
+const ZOMBIE_KIND_BY_MODEL_ID: Readonly<
+  Partial<Record<CatalogModelId, (typeof PROGRESSIVE_ZOMBIE_KINDS)[number]>>
+> = {
+  "zombie-roamer": "roamer",
+  "zombie-sprinter": "sprinter",
+  "zombie-nuker": "nuker",
+  "zombie-spitter": "spitter",
+  "zombie-goon": "goon",
+  "zombie-skunk": "skunk",
+  "zombie-snare": "snare",
+  "zombie-stalker": "stalker",
+};
+
+const WORLD_UPGRADE_MODEL_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
+  "dead-pine",
+  "winch-pylon",
+  "sludge-nest",
+  "explosive-barrel",
+  "supply-crate",
+  "tendril-arch",
+  "sludge-tendril-arch",
+  "wrecked-car",
+  "sandbag-bunker",
+  "barracks-terminal",
+  "class-locker",
+  "extraction-chopper",
+  "helipad-flare",
+  "jersey-barrier",
+  "sludge-nest-crater",
+  "mossy-boulder",
+  "fallen-log",
+  "landmark-church",
+  "motel-wing",
+  "cliff-boulder",
+  "hub-barracks",
+  "mil-crate-cluster",
+  "npc-leon",
+]);
+
+const VIEWMODEL_UPGRADE_MODEL_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
+  "assault-rifle",
+  "holo-shotgun",
+  "flamethrower",
+  "wonderboy-bat",
+  "vm-smg",
+  "vm-sniper",
+  "vm-sidearm",
+  "vm-katana",
+  "vm-fire-axe",
+  "vm-thumper",
+  "tactical-hands",
+  "frag-grenade",
+  "throwable-molotov",
+  "throwable-bait",
+]);
+
+const HERO_UPGRADE_MODEL_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
+  "maverick-truck",
+  "vehicle-thunder",
+  "vehicle-ambulance",
+  "vehicle-cab-interior",
+  "slob-boss",
+  "operator-drone",
+  "range-target",
+  "frag-grenade",
+  "throwable-molotov",
+  "throwable-bait",
+  "jerry-can",
+  "maverick-hmg-turret",
+  "supply-crate",
+  "fort-barbed-wire",
+  "fort-shock-coil",
+  "fort-auto-turret",
+  "fort-floodlight",
+  "commando-walter",
+  "commando-ruby",
+  "commando-cato",
+  "commando-astrid",
+  "squad-rifle",
+  "squad-shotgun",
+  "squad-smg",
+]);
+
+const MISSION_PRIORITY_MODEL_IDS: readonly CatalogModelId[] = [
+  "zombie-roamer",
+  "zombie-sprinter",
+  "sludge-nest",
+  "sludge-nest-crater",
+  "tendril-arch",
+  "sludge-tendril-arch",
+  "squad-rifle",
+  "squad-shotgun",
+  "squad-smg",
+  "zombie-nuker",
+  "zombie-spitter",
+  "zombie-goon",
+  "zombie-skunk",
+  "zombie-snare",
+  "zombie-stalker",
+  "operator-drone",
+  "jerry-can",
+  "fort-barbed-wire",
+  "fort-shock-coil",
+  "fort-auto-turret",
+  "fort-floodlight",
+  "helipad-flare",
+  "slob-boss",
+  "extraction-chopper",
+];
+
+const BARRACKS_PRIORITY_MODEL_IDS: readonly CatalogModelId[] = [
+  "vm-smg",
+  "vm-sniper",
+  "vm-sidearm",
+  "flamethrower",
+  "vm-thumper",
+  "vm-katana",
+  "vm-fire-axe",
+  "throwable-molotov",
+  "throwable-bait",
+  "vehicle-thunder",
+  "vehicle-ambulance",
+];
+
+const BOSS_PRIORITY_MODEL_IDS: readonly CatalogModelId[] = [
+  "slob-boss",
+  "operator-drone",
+  "fort-auto-turret",
+  "fort-shock-coil",
+  "fort-barbed-wire",
+  "fort-floodlight",
+  "helipad-flare",
+  "zombie-roamer",
+  "zombie-sprinter",
+  "zombie-goon",
+];
+
+const EXTRACTION_PRIORITY_MODEL_IDS: readonly CatalogModelId[] = [
+  "extraction-chopper",
+  "helipad-flare",
+];
+
+const HORDE_PRIORITY_MODEL_IDS: readonly CatalogModelId[] = [
+  "zombie-roamer",
+  "zombie-sprinter",
+  "zombie-nuker",
+  "zombie-spitter",
+  "zombie-goon",
+  "zombie-skunk",
+  "zombie-snare",
+  "zombie-stalker",
+];
 
 let scopePeripheralBlurShaderRegistered = false;
 
@@ -752,7 +962,7 @@ export class SludgeSquadSceneController {
   private readonly container: HTMLElement;
   private readonly context: CustomGameContext;
   private readonly storage: StorageLike | null;
-  private readonly customYieldFrame: (() => Promise<void>) | undefined;
+  private readonly frameYielder: FrameYielder;
   private readonly mountStartMs: number;
   private readonly webglRenderer: string | null;
   private coldLoadMs: number | null = null;
@@ -795,7 +1005,14 @@ export class SludgeSquadSceneController {
   private lastAtmosphereCataclysm = false;
   private isLoading = false;
   private sceneBuilt = true;
+  private tier1Ready = false;
   private loadingState: ToxicLoadingState | null = null;
+  private renderMuteHandle: SceneRenderMuteHandle | null = null;
+  private tier1ModelIds: readonly CatalogModelId[] = [];
+  private tier1StreamHandle: ConcurrentQueueHandle<CatalogModelId> | null = null;
+  private tier2StreamHandle: ConcurrentQueueHandle<CatalogModelId> | null = null;
+  private readonly pendingModelUpgrades: CatalogModelId[] = [];
+  private readonly pendingModelUpgradeSet = new Set<CatalogModelId>();
   private isPaused = false;
   private frozen = false;
   private debugPanelPaused = false;
@@ -859,9 +1076,6 @@ export class SludgeSquadSceneController {
   private cachedPlayerGroundBlastGateOpen = false;
   private cachedPlayerGroundWorldRev = -1;
   private cachedPlayerGroundY = 0;
-  private pendingYieldRafId: number | null = null;
-  private pendingYieldTimeoutId: ReturnType<typeof setTimeout> | null = null;
-  private pendingYieldResolve: (() => void) | null = null;
 
   private lastAudioSynced = false;
   private lastAudioMusic: MusicIntensityState = "silent";
@@ -994,7 +1208,9 @@ export class SludgeSquadSceneController {
     this.container = options.container;
     this.context = options.context;
     this.storage = options.storage !== undefined ? options.storage : getSafeStorage();
-    this.customYieldFrame = options.yieldFrame;
+    this.frameYielder = createFrameYielder(
+      options.yieldFrame ? { customYieldFrame: options.yieldFrame } : undefined,
+    );
     this.mountStartMs = options.mountStartMs ?? nowPerfMs();
     this.webglRenderer = readWebglRendererString(options.scene);
     this.progress = loadProgress(this.storage);
@@ -1135,13 +1351,19 @@ export class SludgeSquadSceneController {
       music: this.musicVolume,
       voice: this.voiceVolume,
     });
+    // Start downloading & decoding compact Hub boot audio immediately on mount
+    this.audio.beginPreload();
 
-    const useProgressive =
-      options.progressiveLoading ?? Boolean(options.scene.getEngine().getRenderingCanvas());
+    const useProgressive = shouldUseProgressiveLoading(options.scene, options.progressiveLoading);
 
     if (useProgressive) {
       this.isLoading = true;
       this.sceneBuilt = false;
+      this.tier1Ready = false;
+      this.tier1ModelIds = this.computeTier1ModelIds();
+      // Mute scene rendering (camera layerMask=0, shadowsEnabled=false, postProcessesEnabled=false)
+      // behind the opaque loading overlay while keeping CSM/Glow/HDR constructed before material freeze
+      this.renderMuteHandle = muteSceneForLoading(options.scene, this.camera);
       this.loadingState = {
         active: true,
         progress: 0.04,
@@ -1164,6 +1386,7 @@ export class SludgeSquadSceneController {
     } else {
       this.isLoading = false;
       this.sceneBuilt = true;
+      this.tier1Ready = true;
       this.loadingState = null;
       this.catalog = new ToxicModelCatalog(options.scene, {
         ...(options.modelLoader ? { loader: options.modelLoader } : {}),
@@ -1408,53 +1631,246 @@ export class SludgeSquadSceneController {
   }
 
   private isStartupCancelled(scene: Scene): boolean {
-    return this.disposed || scene.isDisposed;
-  }
-
-  private cancelPendingYieldFrame(): void {
-    if (this.pendingYieldRafId !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(this.pendingYieldRafId);
-    }
-    this.pendingYieldRafId = null;
-    if (this.pendingYieldTimeoutId !== null) {
-      clearTimeout(this.pendingYieldTimeoutId);
-      this.pendingYieldTimeoutId = null;
-    }
-    if (this.pendingYieldResolve) {
-      const resolve = this.pendingYieldResolve;
-      this.pendingYieldResolve = null;
-      resolve();
-    }
+    return (
+      this.disposed ||
+      this.returnedToLauncher ||
+      scene.isDisposed ||
+      this.frameYielder.isCancelled()
+    );
   }
 
   private yieldNextFrame(): Promise<void> {
-    if (this.customYieldFrame) {
-      return this.customYieldFrame();
+    return this.frameYielder.yieldFrame();
+  }
+
+  private restoreLoadingRenderMute(): void {
+    const mute = this.renderMuteHandle;
+    if (mute) {
+      this.renderMuteHandle = null;
+      mute.restore();
     }
-    return new Promise<void>((resolve) => {
-      if (this.disposed) {
-        resolve();
-        return;
+  }
+
+  private computeTier1ModelIds(): CatalogModelId[] {
+    const ordered: CatalogModelId[] = [];
+    const seen = new Set<CatalogModelId>();
+    const push = (id: CatalogModelId | undefined): void => {
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
       }
-      this.pendingYieldResolve = resolve;
-      if (typeof requestAnimationFrame === "function") {
-        this.pendingYieldRafId = requestAnimationFrame(() => {
-          this.pendingYieldRafId = null;
-          this.pendingYieldResolve = null;
-          resolve();
-        });
-      } else {
-        this.pendingYieldTimeoutId = setTimeout(() => {
-          this.pendingYieldTimeoutId = null;
-          this.pendingYieldResolve = null;
-          resolve();
-        }, 0);
+    };
+    for (const id of TIER1_HUB_MODEL_IDS) {
+      push(id);
+    }
+    const player = this.sim.player;
+    push(WEAPON_TO_MODEL_ID[player.activeWeapon]);
+    push(WEAPON_TO_MODEL_ID[player.loadout.primary]);
+    push(WEAPON_TO_MODEL_ID[player.loadout.secondary]);
+    push(WEAPON_TO_MODEL_ID[player.loadout.heavy]);
+    push(MELEE_TO_MODEL_ID[player.loadout.melee]);
+    push(MELEE_TO_MODEL_ID[player.equippedMelee]);
+    push(THROWABLE_TO_MODEL_ID[player.loadout.throwable]);
+    push(THROWABLE_TO_MODEL_ID[player.equippedThrowable]);
+    if (this.sim.vehicle.kind === "thunder") {
+      push("vehicle-thunder");
+    } else if (this.sim.vehicle.kind === "ambulance") {
+      push("vehicle-ambulance");
+    }
+    return ordered;
+  }
+
+  private enqueueModelUpgrade(id: CatalogModelId): void {
+    if (
+      this.disposed ||
+      this.returnedToLauncher ||
+      this.scene.isDisposed ||
+      this.pendingModelUpgradeSet.has(id)
+    ) {
+      return;
+    }
+    this.pendingModelUpgradeSet.add(id);
+    this.pendingModelUpgrades.push(id);
+  }
+
+  private prioritizeTier2Models(ids: readonly CatalogModelId[]): void {
+    if (this.disposed || this.scene.isDisposed || ids.length === 0) {
+      return;
+    }
+    for (let i = ids.length - 1; i >= 0; i -= 1) {
+      const id = ids[i];
+      if (!id) {
+        continue;
+      }
+      this.tier2StreamHandle?.prioritize(id);
+      this.tier1StreamHandle?.prioritize(id);
+      const pendingIdx = this.pendingModelUpgrades.indexOf(id);
+      if (pendingIdx > 0) {
+        this.pendingModelUpgrades.splice(pendingIdx, 1);
+        this.pendingModelUpgrades.unshift(id);
+      }
+    }
+  }
+
+  private startTier2BackgroundStream(): void {
+    if (
+      this.disposed ||
+      this.returnedToLauncher ||
+      this.scene.isDisposed ||
+      this.tier2StreamHandle
+    ) {
+      return;
+    }
+    const remaining = this.catalog.getRemainingModelIds();
+    if (remaining.length === 0) {
+      // Ensure catalog flips ready when all models are already present
+      const doneHandle = this.catalog.startBackgroundStream([]);
+      doneHandle.cancel();
+      return;
+    }
+
+    const remainingSet = new Set<CatalogModelId>(remaining);
+    const ordered: CatalogModelId[] = [];
+    const pushIfRemaining = (id: CatalogModelId): void => {
+      if (remainingSet.delete(id)) {
+        ordered.push(id);
+      }
+    };
+    for (const id of MISSION_PRIORITY_MODEL_IDS) {
+      pushIfRemaining(id);
+    }
+    for (const id of remainingSet) {
+      ordered.push(id);
+    }
+
+    const handle = this.catalog.startBackgroundStream(ordered, {
+      concurrency: TIER2_MODEL_CONCURRENCY,
+      onModelLoaded: (_loaded, _total, id) => {
+        if (!this.disposed && !this.scene.isDisposed) {
+          this.enqueueModelUpgrade(id);
+        }
+      },
+    });
+    this.tier2StreamHandle = handle;
+    void handle.promise.then(() => {
+      if (this.tier2StreamHandle === handle) {
+        this.tier2StreamHandle = null;
       }
     });
   }
 
+  private drainPendingModelUpgrades(budgetMs: number): void {
+    if (this.disposed || this.returnedToLauncher || this.scene.isDisposed || !this.sceneBuilt) {
+      return;
+    }
+    if (this.pendingModelUpgrades.length === 0) {
+      return;
+    }
+    const startMs = nowPerfMs();
+    let upgradedAny = false;
+    let builtZombiePool = false;
+    let needWorldRebuild = false;
+    let needViewmodelRebuild = false;
+    let needHeroRebuild = false;
+
+    while (this.pendingModelUpgrades.length > 0) {
+      const id = this.pendingModelUpgrades.shift();
+      if (!id) {
+        break;
+      }
+      this.pendingModelUpgradeSet.delete(id);
+
+      const zombieKind = ZOMBIE_KIND_BY_MODEL_ID[id];
+      if (zombieKind) {
+        this.entitiesRenderer.buildZombieModelPoolForKind(zombieKind);
+        builtZombiePool = true;
+        upgradedAny = true;
+      } else {
+        if (WORLD_UPGRADE_MODEL_IDS.has(id)) {
+          needWorldRebuild = true;
+        }
+        if (VIEWMODEL_UPGRADE_MODEL_IDS.has(id)) {
+          needViewmodelRebuild = true;
+        }
+        if (HERO_UPGRADE_MODEL_IDS.has(id)) {
+          needHeroRebuild = true;
+        }
+      }
+
+      if (budgetMs > 0 && nowPerfMs() - startMs >= budgetMs) {
+        break;
+      }
+    }
+
+    if (needWorldRebuild) {
+      this.worldRenderer.rebuildFromModels();
+      upgradedAny = true;
+    }
+    if (needViewmodelRebuild) {
+      this.viewmodelRenderer.rebuildFromModels();
+      upgradedAny = true;
+    }
+    if (needHeroRebuild) {
+      this.entitiesRenderer.rebuildHeroModels();
+      upgradedAny = true;
+    }
+    if (builtZombiePool) {
+      this.entitiesRenderer.finalizeZombieModelPools();
+    }
+    if (upgradedAny) {
+      this.staticVisualsSynced = false;
+      if (this.sim.mode === "hub" && this.sim.hubModal === "barracks") {
+        this.hud.refreshBarracksArt();
+      }
+    }
+  }
+
+  private async ensureAllModelsLoaded(): Promise<boolean> {
+    if (this.isStartupCancelled(this.scene)) {
+      return false;
+    }
+    if (this.tier1StreamHandle) {
+      await this.tier1StreamHandle.promise;
+    }
+    if (this.isStartupCancelled(this.scene)) {
+      return false;
+    }
+    if (!this.catalog.areModelsReady()) {
+      if (!this.tier2StreamHandle) {
+        this.startTier2BackgroundStream();
+      }
+      const remaining = this.catalog.getRemainingModelIds();
+      this.prioritizeTier2Models(remaining);
+      if (this.tier2StreamHandle) {
+        await this.tier2StreamHandle.promise;
+      } else if (remaining.length > 0) {
+        await this.catalog.loadProgressive({
+          ids: remaining,
+          concurrency: TIER1_MODEL_CONCURRENCY,
+          onModelLoaded: (_loaded, _total, id) => {
+            this.enqueueModelUpgrade(id);
+          },
+        });
+      }
+    }
+    if (this.isStartupCancelled(this.scene)) {
+      return false;
+    }
+    // Ensure every loaded model is staged in renderers synchronously before resolving
+    for (const id of TOXIC_MODEL_IDS) {
+      if (this.catalog.isLoaded(id)) {
+        this.enqueueModelUpgrade(id);
+      }
+    }
+    this.drainPendingModelUpgrades(0);
+    if (this.sceneBuilt && !this.isLoading) {
+      this.syncVisualsAndHud(0, true);
+    }
+    return this.catalog.areModelsReady() && this.pendingModelUpgrades.length === 0;
+  }
+
   private setLoadingProgress(progress: number, stageLabel: string, detailLabel: string): void {
-    if (this.disposed || !this.isLoading) {
+    if (this.disposed || this.returnedToLauncher || !this.isLoading) {
       return;
     }
     this.loadingState = {
@@ -1483,6 +1899,13 @@ export class SludgeSquadSceneController {
       }
     };
 
+    const cancelTier1Stream = (): void => {
+      if (this.tier1StreamHandle) {
+        this.tier1StreamHandle.cancel();
+        this.tier1StreamHandle = null;
+      }
+    };
+
     const yieldFrame = (): Promise<void> => this.yieldNextFrame();
 
     try {
@@ -1493,10 +1916,29 @@ export class SludgeSquadSceneController {
         return;
       }
 
-      // Decoding runs beside the 3D load, on another thread
-      this.audio.beginPreload();
+      // Kick off Tier-1 Outpost Hub + active loadout GLB fetches in parallel with Stage 1 textures
+      const tier1Ids =
+        this.tier1ModelIds.length > 0 ? this.tier1ModelIds : this.computeTier1ModelIds();
+      const tier1Total = tier1Ids.length;
+      let tier1LoadedCount = 0;
+      let tier1ProgressActive = false;
+      const tier1Handle = this.catalog.startBackgroundStream(tier1Ids, {
+        concurrency: TIER1_MODEL_CONCURRENCY,
+        onModelLoaded: (_loaded, _total, id) => {
+          tier1LoadedCount = Math.min(tier1Total, tier1LoadedCount + 1);
+          if (tier1ProgressActive && !this.isStartupCancelled(scene)) {
+            const ratio = tier1Total > 0 ? tier1LoadedCount / tier1Total : 1;
+            this.setLoadingProgress(
+              0.46 + ratio * 0.34,
+              "LOADING OUTPOST & LOADOUT",
+              `Streaming Outpost assets (${String(tier1LoadedCount)}/${String(tier1Total)}): ${formatModelDisplayName(id)}`,
+            );
+          }
+        },
+      });
+      this.tier1StreamHandle = tier1Handle;
 
-      // Stage 1 (0.05 -> 0.35): Procedural terrain/mud textures + gore decals
+      // Stage 1 (0.05 -> 0.35): Procedural terrain/mud textures + gore decals (parallel with Tier-1 fetch)
       this.setLoadingProgress(0.05, "SYNTHESIZING TERRAIN & MUD", "Generating valley ground...");
       pendingWorldTextures = await createToxicWorldTexturesProgressive(scene, {
         skipHeavyBumps: isXboxHostApp(),
@@ -1507,12 +1949,14 @@ export class SludgeSquadSceneController {
         },
       });
       if (this.isStartupCancelled(scene)) {
+        cancelTier1Stream();
         cleanupPendingTextures();
         return;
       }
 
       await yieldFrame();
       if (this.isStartupCancelled(scene)) {
+        cancelTier1Stream();
         cleanupPendingTextures();
         return;
       }
@@ -1524,6 +1968,7 @@ export class SludgeSquadSceneController {
       );
       pendingGoreTextures = createGoreTexturePack(scene);
       if (this.isStartupCancelled(scene)) {
+        cancelTier1Stream();
         cleanupPendingTextures();
         return;
       }
@@ -1531,6 +1976,7 @@ export class SludgeSquadSceneController {
 
       await yieldFrame();
       if (this.isStartupCancelled(scene)) {
+        cancelTier1Stream();
         cleanupPendingTextures();
         return;
       }
@@ -1547,12 +1993,14 @@ export class SludgeSquadSceneController {
       worldBuilt = true;
       this.syncAtmosphereIfNeeded(true);
       if (this.isStartupCancelled(scene)) {
+        cancelTier1Stream();
         cleanupPendingTextures();
         return;
       }
 
       await yieldFrame();
       if (this.isStartupCancelled(scene)) {
+        cancelTier1Stream();
         cleanupPendingTextures();
         return;
       }
@@ -1567,40 +2015,44 @@ export class SludgeSquadSceneController {
       this.entitiesRenderer.initializeBaseRigs(goreTextures);
       entitiesInitialized = true;
       if (this.isStartupCancelled(scene)) {
+        cancelTier1Stream();
         return;
       }
       this.setLoadingProgress(0.45, "CONSTRUCTING OUTPOST VALLEY", "Outpost geometry staged");
 
       await yieldFrame();
       if (this.isStartupCancelled(scene)) {
+        cancelTier1Stream();
         return;
       }
 
-      // Stage 3 (0.45 -> 0.80): Batched 3D .glb model streaming
-      this.setLoadingProgress(0.46, "LOADING 3D ARSENAL & HORDE", "Streaming 3D models...");
-      const modelsOk = await this.catalog.loadProgressive({
-        batchSize: 3,
-        yieldFrame,
-        onModelLoaded: (loaded, total, id) => {
-          const ratio = total > 0 ? loaded / total : 1;
-          this.setLoadingProgress(
-            0.46 + ratio * 0.34,
-            "LOADING 3D ARSENAL & HORDE",
-            `Loading 3D models (${String(loaded)}/${String(total)}): ${id}`,
-          );
-        },
-      });
-      if (!modelsOk || this.isStartupCancelled(scene)) {
+      // Stage 3 (0.46 -> 0.80): Await already-in-flight Tier-1 Outpost & loadout GLB fetch
+      tier1ProgressActive = true;
+      const initialTier1Ratio = tier1Total > 0 ? tier1LoadedCount / tier1Total : 1;
+      this.setLoadingProgress(
+        0.46 + initialTier1Ratio * 0.34,
+        "LOADING OUTPOST & LOADOUT",
+        tier1LoadedCount >= tier1Total
+          ? "Outpost Hub assets ready"
+          : `Streaming Outpost assets (${String(tier1LoadedCount)}/${String(tier1Total)})...`,
+      );
+      const tier1Ok = await tier1Handle.promise;
+      if (this.tier1StreamHandle === tier1Handle) {
+        this.tier1StreamHandle = null;
+      }
+      if (!tier1Ok || this.isStartupCancelled(scene)) {
         return;
       }
+      this.tier1Ready = true;
+      this.setLoadingProgress(0.8, "LOADING OUTPOST & LOADOUT", "Outpost Hub assets ready");
 
       await yieldFrame();
       if (this.isStartupCancelled(scene)) {
         return;
       }
 
-      // Stage 4 (0.80 -> 0.94): Staggered world/hero/horde model pool staging
-      this.setLoadingProgress(0.81, "STAGING HORDE POOLS", "Placing valley props & nests...");
+      // Stage 4 (0.80 -> 0.94): Stage Tier-1 Outpost world, viewmodel, and hero models
+      this.setLoadingProgress(0.81, "STAGING OUTPOST HUB", "Placing Outpost props & cover...");
       this.worldRenderer.rebuildFromModels();
       if (this.isStartupCancelled(scene)) {
         return;
@@ -1612,9 +2064,9 @@ export class SludgeSquadSceneController {
       }
 
       this.setLoadingProgress(
-        0.84,
-        "STAGING HORDE POOLS",
-        "Mounting weapons, Maverick 4x4 & Slob Boss...",
+        0.86,
+        "STAGING OUTPOST HUB",
+        "Mounting weapons, Maverick 4x4 & squad...",
       );
       this.viewmodelRenderer.rebuildFromModels();
       this.entitiesRenderer.rebuildHeroModels();
@@ -1627,17 +2079,23 @@ export class SludgeSquadSceneController {
         return;
       }
 
+      let builtAnyZombiePool = false;
       for (let i = 0; i < PROGRESSIVE_ZOMBIE_KINDS.length; i += 1) {
         const kind = PROGRESSIVE_ZOMBIE_KINDS[i];
         if (!kind) {
           continue;
         }
+        const zombieModelId = `zombie-${kind}` as CatalogModelId;
+        if (!this.catalog.isLoaded(zombieModelId)) {
+          continue;
+        }
         this.setLoadingProgress(
-          0.85 + ((i + 1) / PROGRESSIVE_ZOMBIE_KINDS.length) * 0.08,
-          "STAGING HORDE POOLS",
-          `Staging ${kind} horde pool (${String(i + 1)}/${String(PROGRESSIVE_ZOMBIE_KINDS.length)})...`,
+          0.88 + ((i + 1) / PROGRESSIVE_ZOMBIE_KINDS.length) * 0.05,
+          "STAGING OUTPOST HUB",
+          `Staging ${kind} horde pool...`,
         );
         this.entitiesRenderer.buildZombieModelPoolForKind(kind);
+        builtAnyZombiePool = true;
         if (this.isStartupCancelled(scene)) {
           return;
         }
@@ -1646,8 +2104,12 @@ export class SludgeSquadSceneController {
           return;
         }
       }
+      if (builtAnyZombiePool) {
+        this.entitiesRenderer.finalizeZombieModelPools();
+      }
 
-      this.entitiesRenderer.finalizeZombieModelPools();
+      // Restore camera layerMask, shadows & HDR post-processes right before Stage 5 shader warmup
+      this.restoreLoadingRenderMute();
       this.setLoadingProgress(0.94, "WARMING SHADERS", "Compiling WebGL2 shaders...");
 
       // Stage 5 (0.94 -> 1.00): Sync Hub camera & world FIRST, then warm both hemispheres behind opaque loading screen
@@ -1693,14 +2155,13 @@ export class SludgeSquadSceneController {
         return;
       }
 
-      // Guns and footsteps must not be silent at the start of a mission. A download that hangs only
-      // costs the wait below; one that fails ends it at once.
+      // Wait briefly for compact Hub boot audio (UI, Hub music, rain, range weapons & footsteps).
       const audioWaitStartMs = nowPerfMs();
       while (
         this.audio.isCombatAudioPending() &&
         nowPerfMs() - audioWaitStartMs < COMBAT_AUDIO_WAIT_MAX_MS
       ) {
-        this.setLoadingProgress(0.99, "LOADING SOUND", "Decoding weapon and combat audio...");
+        this.setLoadingProgress(0.99, "LOADING SOUND", "Decoding Outpost & weapon audio...");
         await yieldFrame();
         if (this.isStartupCancelled(scene)) {
           return;
@@ -1714,8 +2175,12 @@ export class SludgeSquadSceneController {
       }
       this.postTransitionGuardFrames = 1;
       this.syncVisualsAndHud(0, true);
+      // Stream remaining Tier-2 operations/boss/vehicles/horde models in background post-reveal
+      this.startTier2BackgroundStream();
     } catch {
+      cancelTier1Stream();
       cleanupPendingTextures();
+      this.restoreLoadingRenderMute();
       if (!this.isStartupCancelled(scene)) {
         this.shaderWarmupPass = 0;
         this.worldRenderer.setShaderWarmupActive(false);
@@ -1740,6 +2205,7 @@ export class SludgeSquadSceneController {
           }
           this.postTransitionGuardFrames = 1;
           this.syncVisualsAndHud(0, true);
+          this.startTier2BackgroundStream();
         } else {
           this.sceneBuilt = false;
           this.isLoading = true;
@@ -1883,6 +2349,13 @@ export class SludgeSquadSceneController {
 
   private selectVehicle(vehicle: VehicleKind | "auto", playSound = false): void {
     this.sim.setSelectedVehicle(vehicle);
+    if (vehicle === "thunder") {
+      this.prioritizeTier2Models(["vehicle-thunder", "vehicle-cab-interior"]);
+    } else if (vehicle === "ambulance") {
+      this.prioritizeTier2Models(["vehicle-ambulance", "vehicle-cab-interior"]);
+    } else if (vehicle === "auto") {
+      this.prioritizeTier2Models(["vehicle-thunder", "vehicle-ambulance", "vehicle-cab-interior"]);
+    }
     if (this.progress.selectedVehicle !== vehicle) {
       this.progress = { ...this.progress, selectedVehicle: vehicle };
       saveProgress(this.storage, this.progress);
@@ -1896,6 +2369,9 @@ export class SludgeSquadSceneController {
   private setVehicleCameraMode(mode: VehicleCameraMode, playSound = false): void {
     if (this.sim.vehicleCameraMode === mode) {
       return;
+    }
+    if (mode === "cab") {
+      this.prioritizeTier2Models(["vehicle-cab-interior"]);
     }
     this.sim.setVehicleCameraMode(mode);
     setEntitiesVehicleCameraMode(this.entitiesRenderer, mode);
@@ -1930,6 +2406,15 @@ export class SludgeSquadSceneController {
     const current = this.progress.selectedLoadout ?? DEFAULT_LOADOUT;
     const nextLoadout: LoadoutSelection = { ...current, ...partial };
     this.sim.setLoadout(partial);
+    const prioritizedLoadout: CatalogModelId[] = [];
+    if (partial.primary) prioritizedLoadout.push(WEAPON_TO_MODEL_ID[partial.primary]);
+    if (partial.secondary) prioritizedLoadout.push(WEAPON_TO_MODEL_ID[partial.secondary]);
+    if (partial.heavy) prioritizedLoadout.push(WEAPON_TO_MODEL_ID[partial.heavy]);
+    if (partial.melee) prioritizedLoadout.push(MELEE_TO_MODEL_ID[partial.melee]);
+    if (partial.throwable) prioritizedLoadout.push(THROWABLE_TO_MODEL_ID[partial.throwable]);
+    if (prioritizedLoadout.length > 0) {
+      this.prioritizeTier2Models(prioritizedLoadout);
+    }
     this.progress = { ...this.progress, selectedLoadout: nextLoadout };
     saveProgress(this.storage, this.progress);
     if (playSound) {
@@ -2253,6 +2738,26 @@ export class SludgeSquadSceneController {
     setEntitiesVehicleCameraMode(this.entitiesRenderer, "chase");
     this.audio.setJukeboxOverride(null);
     this.sim.startMission(this.sim.classId, this.sim.operationId);
+    const missionPriorityIds: CatalogModelId[] = [];
+    if (this.sim.operationId === "red-tide") {
+      missionPriorityIds.push("landmark-church");
+    } else if (this.sim.operationId === "slob-blitz") {
+      missionPriorityIds.push("motel-wing");
+    }
+    if (this.sim.vehicle.kind === "thunder") {
+      missionPriorityIds.push("vehicle-thunder", "vehicle-cab-interior");
+    } else if (this.sim.vehicle.kind === "ambulance") {
+      missionPriorityIds.push("vehicle-ambulance", "vehicle-cab-interior");
+    }
+    missionPriorityIds.push(
+      WEAPON_TO_MODEL_ID[this.sim.player.loadout.primary],
+      WEAPON_TO_MODEL_ID[this.sim.player.loadout.secondary],
+      WEAPON_TO_MODEL_ID[this.sim.player.loadout.heavy],
+      MELEE_TO_MODEL_ID[this.sim.player.loadout.melee],
+      THROWABLE_TO_MODEL_ID[this.sim.player.loadout.throwable],
+      ...MISSION_PRIORITY_MODEL_IDS,
+    );
+    this.prioritizeTier2Models(missionPriorityIds);
     this.syncAtmosphereIfNeeded(true);
     this.syncVisualsAndHud(0);
   }
@@ -2323,6 +2828,15 @@ export class SludgeSquadSceneController {
       return;
     }
     this.returnedToLauncher = true;
+    this.frameYielder.cancel();
+    if (this.tier1StreamHandle) {
+      this.tier1StreamHandle.cancel();
+      this.tier1StreamHandle = null;
+    }
+    if (this.tier2StreamHandle) {
+      this.tier2StreamHandle.cancel();
+      this.tier2StreamHandle = null;
+    }
     this.releasePointerLock();
     this.context.returnToLauncher();
   }
@@ -4165,6 +4679,9 @@ export class SludgeSquadSceneController {
   private stepBarracksArt(): void {
     const open = this.sim.mode === "hub" && this.sim.hubModal === "barracks";
     if (open) {
+      if (!this.barracksArtOpen) {
+        this.prioritizeTier2Models(BARRACKS_PRIORITY_MODEL_IDS);
+      }
       this.barracksArt.update();
     } else if (this.barracksArtOpen) {
       this.barracksArt.clear();
@@ -4469,6 +4986,10 @@ export class SludgeSquadSceneController {
       }
     }
 
+    if (!this.isPaused && !this.debugPanelPaused) {
+      this.drainPendingModelUpgrades(TIER2_UPGRADE_BUDGET_MS);
+    }
+
     if (!this.returnedToLauncher) {
       this.syncVisualsAndHud(dt, forceVisualSync);
     }
@@ -4520,11 +5041,13 @@ export class SludgeSquadSceneController {
       return;
     }
     if (phase === "boss") {
+      this.prioritizeTier2Models(BOSS_PRIORITY_MODEL_IDS);
       this.sim.spawnSlobBossAt(0, 70);
       this.sim.setPlayerPose(0, 56, 0, -0.05);
       this.syncVisualsAndHud(0);
       return;
     }
+    this.prioritizeTier2Models(EXTRACTION_PRIORITY_MODEL_IDS);
     this.sim.triggerExtractionPhase();
     this.sim.setPlayerPose(0, 68, 0, 0);
     this.syncVisualsAndHud(0);
@@ -4603,6 +5126,7 @@ export class SludgeSquadSceneController {
       }
       this.isPaused = false;
       this.sim.setHubModal("barracks");
+      this.prioritizeTier2Models(BARRACKS_PRIORITY_MODEL_IDS);
       const targetTab: BarracksTabId = isBarracksTabId(tab) ? tab : "play";
       this.setBarracksTab(targetTab, false);
       this.releasePointerLock();
@@ -4866,6 +5390,7 @@ export class SludgeSquadSceneController {
         upgradeWeaponRarity: upgradeWeaponTierAction,
         spawnSpecial: (kind?: unknown, x?: unknown, z?: unknown) => {
           this.ensurePlaying();
+          this.prioritizeTier2Models(HORDE_PRIORITY_MODEL_IDS);
           const specialKind = isSpecialEnemyKind(kind) ? kind : "skunk";
           const sx = typeof x === "number" && Number.isFinite(x) ? x : undefined;
           const sz = typeof z === "number" && Number.isFinite(z) ? z : undefined;
@@ -4877,6 +5402,7 @@ export class SludgeSquadSceneController {
         },
         spawnSpecials: (cx?: unknown, cz?: unknown) => {
           this.ensurePlaying();
+          this.prioritizeTier2Models(HORDE_PRIORITY_MODEL_IDS);
           const yaw = this.sim.player.yaw;
           const baseX =
             typeof cx === "number" && Number.isFinite(cx)
@@ -5674,6 +6200,7 @@ export class SludgeSquadSceneController {
         },
         spawnHorde: (cx?: unknown, cz?: unknown, count?: unknown) => {
           this.ensurePlaying();
+          this.prioritizeTier2Models(HORDE_PRIORITY_MODEL_IDS);
           const x = typeof cx === "number" && Number.isFinite(cx) ? cx : this.sim.player.x;
           const z = typeof cz === "number" && Number.isFinite(cz) ? cz : this.sim.player.z + 12;
           const n = typeof count === "number" && Number.isFinite(count) ? count : 6;
@@ -5682,6 +6209,7 @@ export class SludgeSquadSceneController {
         },
         spawnBoss: (x?: unknown, z?: unknown) => {
           this.ensurePlaying();
+          this.prioritizeTier2Models(BOSS_PRIORITY_MODEL_IDS);
           const bx = typeof x === "number" && Number.isFinite(x) ? x : 0;
           const bz = typeof z === "number" && Number.isFinite(z) ? z : 70;
           this.sim.spawnSlobBossAt(bx, bz);
@@ -5691,9 +6219,11 @@ export class SludgeSquadSceneController {
         setStage: setStageAction,
         triggerExtraction: () => {
           this.ensurePlaying();
+          this.prioritizeTier2Models(EXTRACTION_PRIORITY_MODEL_IDS);
           this.sim.triggerExtractionPhase();
           this.syncVisualsAndHud(0);
         },
+        ensureAllModelsLoaded: () => this.ensureAllModelsLoaded(),
         triggerVictory: triggerVictoryAction,
         forceWin: triggerVictoryAction,
         triggerDefeat: () => {
@@ -5803,7 +6333,11 @@ export class SludgeSquadSceneController {
           debugPanelPaused: this.debugPanelPaused,
           loading: this.isLoading,
           loadingProgress: Number((this.loadingState?.progress ?? 1).toFixed(2)),
-          modelsReady: !this.isLoading && this.catalog.areModelsReady(),
+          tier1Ready: !this.isLoading && this.tier1Ready,
+          modelsReady:
+            !this.isLoading &&
+            this.catalog.areModelsReady() &&
+            this.pendingModelUpgrades.length === 0,
           loadedModels: this.catalog.getLoadedModelCount(),
           totalModels: this.catalog.getTotalModelCount(),
           activeLights: this.getActiveSceneLightCount(),
@@ -6104,7 +6638,18 @@ export class SludgeSquadSceneController {
         // Ignore non-configurable window environments in tests
       }
     }
-    this.cancelPendingYieldFrame();
+    this.frameYielder.cancel();
+    if (this.tier1StreamHandle) {
+      this.tier1StreamHandle.cancel();
+      this.tier1StreamHandle = null;
+    }
+    if (this.tier2StreamHandle) {
+      this.tier2StreamHandle.cancel();
+      this.tier2StreamHandle = null;
+    }
+    this.pendingModelUpgrades.length = 0;
+    this.pendingModelUpgradeSet.clear();
+    this.restoreLoadingRenderMute();
     this.isLoading = false;
     this.loadingState = null;
     this.debugPanelPaused = false;

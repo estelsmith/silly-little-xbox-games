@@ -29,12 +29,16 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for Stage 1 compiled 3D .glb models (9 core + oak-tree; boss-tank lazy-loads on Stage 5)
+    // Wait for progressive loading + Stage 1 compiled 3D .glb models (9 core + oak-tree; boss-tank lazy-loads on Stage 5)
     await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
+      () => {
+        const state = window.__GAME_DEBUG__?.getState();
+        return state?.["loading"] === false && state["modelsReady"] === true;
+      },
       undefined,
-      { timeout: 15_000 },
+      { timeout: 30_000 },
     );
+    await expect(page.locator('[data-overlay="loading"]')).toBeHidden();
     const loadedModels = await page.evaluate(() =>
       Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
     );

@@ -4,6 +4,7 @@ import type { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
+import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
   createManagedModelAsset,
   type CompiledModelAsset,
@@ -249,7 +250,7 @@ export class HellbreakerModelCatalog {
   private readonly hasCustomLoader: boolean;
   private readonly skipNetworkLoad: boolean;
   private activeLoadPromise: Promise<number> | null = null;
-  private activeQueue: HellbreakerModelId[] = [];
+  private activeQueueHandle: ConcurrentQueueHandle<HellbreakerModelId> | null = null;
   private disposed = false;
 
   constructor(scene: Scene, options?: { readonly loader?: ModelContainerLoader }) {
@@ -291,11 +292,13 @@ export class HellbreakerModelCatalog {
       return Promise.resolve(this.loadedIds.size);
     }
     const defaultConcurrency = this.hasCustomLoader ? this.assets.size : MAX_CONCURRENT_MODEL_LOADS;
-    if (this.activeLoadPromise !== null && this.activeQueue.length === 0) {
+    if (this.activeLoadPromise !== null) {
       return this.activeLoadPromise.then(() =>
-        this.loadedIds.size >= this.assets.size
-          ? this.loadedIds.size
-          : this.loadProgressive({ concurrency: defaultConcurrency }),
+        this.isInactive()
+          ? 0
+          : this.loadedIds.size >= this.assets.size
+            ? this.loadedIds.size
+            : this.loadProgressive({ concurrency: defaultConcurrency }),
       );
     }
     return this.loadProgressive({ concurrency: defaultConcurrency });
@@ -344,53 +347,33 @@ export class HellbreakerModelCatalog {
       return this.loadedIds.size;
     }
 
-    const rawConcurrency = options.concurrency ?? MAX_CONCURRENT_MODEL_LOADS;
-    const workerCount = Math.min(
-      pendingIds.length,
-      Number.isFinite(rawConcurrency)
-        ? Math.max(1, Math.floor(rawConcurrency))
-        : MAX_CONCURRENT_MODEL_LOADS,
-    );
-
-    const queue = [...pendingIds];
-    this.activeQueue = queue;
-
-    const run = (async (): Promise<number> => {
-      const runWorker = async (): Promise<void> => {
-        while (!this.isInactive()) {
-          const id = queue.shift();
-          if (!id) {
-            return;
-          }
-          const ok = await this.loadSingleModel(id);
-          if (this.isInactive()) {
-            return;
-          }
-          if (ok) {
-            completed += 1;
-            options.onModelLoaded?.(completed, total, id);
-          }
-          if (options.yieldFrame && queue.length > 0) {
-            await options.yieldFrame();
-          }
+    const handle = runConcurrentQueue(pendingIds, (id) => this.loadSingleModel(id), {
+      concurrency: options.concurrency ?? MAX_CONCURRENT_MODEL_LOADS,
+      alreadyLoaded: completed,
+      totalCount: total,
+      isInactive: () => this.isInactive(),
+      ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+      onItemLoaded: (_loaded, itemTotal, id, ok) => {
+        if (ok) {
+          completed += 1;
+          options.onModelLoaded?.(completed, itemTotal, id);
         }
-      };
-
-      const workers: Promise<void>[] = [];
-      for (let i = 0; i < workerCount; i += 1) {
-        workers.push(runWorker());
-      }
-      await Promise.all(workers);
-
-      if (this.activeQueue === queue) {
-        this.activeQueue = [];
-      }
-      return this.isInactive() ? 0 : this.loadedIds.size;
-    })().finally(() => {
-      if (this.activeLoadPromise === run) {
-        this.activeLoadPromise = null;
-      }
+      },
     });
+    this.activeQueueHandle = handle;
+
+    const run = handle.promise
+      .then((finished) => {
+        if (this.activeQueueHandle === handle) {
+          this.activeQueueHandle = null;
+        }
+        return !finished || this.isInactive() ? 0 : this.loadedIds.size;
+      })
+      .finally(() => {
+        if (this.activeLoadPromise === run) {
+          this.activeLoadPromise = null;
+        }
+      });
 
     this.activeLoadPromise = run;
     return run;
@@ -404,11 +387,7 @@ export class HellbreakerModelCatalog {
     if (this.isInactive() || this.loadedIds.has(id)) {
       return;
     }
-    const idx = this.activeQueue.indexOf(id);
-    if (idx > 0) {
-      this.activeQueue.splice(idx, 1);
-      this.activeQueue.unshift(id);
-    }
+    this.activeQueueHandle?.prioritize(id);
   }
 
   areModelsReady(): boolean {
@@ -546,8 +525,9 @@ export class HellbreakerModelCatalog {
       return;
     }
     this.disposed = true;
+    this.activeQueueHandle?.cancel();
+    this.activeQueueHandle = null;
     this.activeLoadPromise = null;
-    this.activeQueue = [];
     for (const managed of this.assets.values()) {
       managed.dispose();
     }

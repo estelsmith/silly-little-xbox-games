@@ -568,4 +568,301 @@ describe("GameRuntimeShell", () => {
     deferred.resolve?.({ start: vi.fn(), dispose: vi.fn() });
     await p1;
   });
+
+  describe("shell chunk-fetch loading backdrop", () => {
+    interface RichFakeElement {
+      tagName: string;
+      className: string;
+      classList: { add: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> };
+      dataset: Record<string, string>;
+      style: Record<string, string>;
+      textContent: string;
+      children: RichFakeElement[];
+      parentNode: RichFakeElement | null;
+      ownerDocument: { createElement: (tag: string) => RichFakeElement };
+      appendChild: (child: RichFakeElement) => RichFakeElement;
+      removeChild: (child: RichFakeElement) => RichFakeElement;
+      replaceChildren: (...nodes: RichFakeElement[]) => void;
+      remove: () => void;
+    }
+
+    function createRichHostContainer(): { container: RichFakeElement } {
+      const createEl = (tag: string): RichFakeElement => {
+        const el: RichFakeElement = {
+          tagName: tag.toUpperCase(),
+          className: "",
+          classList: { add: vi.fn(), remove: vi.fn() },
+          dataset: {},
+          style: {},
+          textContent: "",
+          children: [],
+          parentNode: null,
+          ownerDocument: doc,
+          appendChild(child: RichFakeElement): RichFakeElement {
+            if (child.parentNode) {
+              child.parentNode.removeChild(child);
+            }
+            child.parentNode = el;
+            el.children.push(child);
+            return child;
+          },
+          removeChild(child: RichFakeElement): RichFakeElement {
+            const idx = el.children.indexOf(child);
+            if (idx >= 0) {
+              el.children.splice(idx, 1);
+              child.parentNode = null;
+            }
+            return child;
+          },
+          replaceChildren(...nodes: RichFakeElement[]): void {
+            for (const existing of el.children) {
+              existing.parentNode = null;
+            }
+            el.children = [];
+            for (const node of nodes) {
+              el.appendChild(node);
+            }
+          },
+          remove(): void {
+            el.parentNode?.removeChild(el);
+          },
+        };
+        return el;
+      };
+      const doc = { createElement: createEl };
+      const container = createEl("div");
+      container.style["display"] = "none";
+      return { container };
+    }
+
+    function findBackdrops(root: RichFakeElement): RichFakeElement[] {
+      const out: RichFakeElement[] = [];
+      const walk = (node: RichFakeElement): void => {
+        if (node.dataset["shellLoading"] === "true") {
+          out.push(node);
+        }
+        for (const child of node.children) {
+          walk(child);
+        }
+      };
+      walk(root);
+      return out;
+    }
+
+    function collectText(root: RichFakeElement): string {
+      const parts: string[] = [];
+      const walk = (node: RichFakeElement): void => {
+        if (node.tagName !== "STYLE" && node.textContent) {
+          parts.push(node.textContent);
+        }
+        for (const child of node.children) {
+          walk(child);
+        }
+      };
+      walk(root);
+      return parts.join(" ");
+    }
+
+    it("attaches opaque backdrop while game.mount() is pending and removes it synchronously before handle.start()", async () => {
+      const fake = createFakeEngine();
+      const { container } = createRichHostContainer();
+      const { input, poll } = createMockInputController();
+      const shell = new GameRuntimeShell({
+        engine: fake.engine,
+        input,
+        launcherSceneKey: "launcher",
+        hostContainer: container as unknown as HTMLElement,
+      });
+
+      const deferred: { resolve?: (handle: GameRuntimeHandle) => void } = {};
+      let backdropCountAtStart = -1;
+
+      const game3d: CustomGameModule = {
+        id: "teardown",
+        title: "Teardown",
+        description: "3D heist",
+        previewImage: "",
+        runtime: "babylon",
+        mount: () =>
+          new Promise<GameRuntimeHandle>((resolve) => {
+            deferred.resolve = resolve;
+          }),
+      };
+
+      const launchPromise = shell.launch(game3d);
+      await Promise.resolve();
+
+      const pendingBackdrops = findBackdrops(container);
+      expect(pendingBackdrops).toHaveLength(1);
+      const backdrop = pendingBackdrops[0];
+      expect(backdrop?.dataset["shellLoading"]).toBe("true");
+      expect(backdrop?.dataset["shellLoadingGameId"]).toBe("teardown");
+      expect(backdrop?.dataset["overlay"]).toBeUndefined();
+      expect(backdrop?.style["zIndex"]).toBe("2");
+      expect(backdrop).toBeDefined();
+      if (backdrop) {
+        expect(collectText(backdrop)).toContain("TEARDOWN");
+        expect(collectText(backdrop)).toContain("LAUNCHING 3D GAME");
+      }
+
+      const styleNode = backdrop?.children.find((c) => c.tagName === "STYLE");
+      expect(styleNode?.textContent).not.toContain("backdrop-filter");
+      expect(poll).not.toHaveBeenCalled();
+
+      deferred.resolve?.({
+        start: () => {
+          backdropCountAtStart = findBackdrops(container).length;
+        },
+        dispose: vi.fn(),
+      });
+      await launchPromise;
+
+      expect(backdropCountAtStart).toBe(0);
+      expect(findBackdrops(container)).toHaveLength(0);
+    });
+
+    it("removes shell backdrop on mount rejection, returnToLauncher() mid-import, and dispose()", async () => {
+      const fake = createFakeEngine();
+      const { container } = createRichHostContainer();
+      const { input } = createMockInputController();
+      const shell = new GameRuntimeShell({
+        engine: fake.engine,
+        input,
+        launcherSceneKey: "launcher",
+        hostContainer: container as unknown as HTMLElement,
+      });
+
+      // 1. Mount rejection
+      const failDeferred: { reject?: (err: Error) => void } = {};
+      const failingGame: CustomGameModule = {
+        id: "fail-3d",
+        title: "Fail 3D",
+        description: "Rejects",
+        previewImage: "",
+        runtime: "babylon",
+        mount: () =>
+          new Promise<GameRuntimeHandle>((_resolve, reject) => {
+            failDeferred.reject = reject;
+          }),
+      };
+      const failPromise = shell.launch(failingGame);
+      await Promise.resolve();
+      expect(findBackdrops(container)).toHaveLength(1);
+      failDeferred.reject?.(new Error("chunk failed"));
+      await expect(failPromise).rejects.toThrow("chunk failed");
+      expect(findBackdrops(container)).toHaveLength(0);
+
+      // 2. returnToLauncher() mid-import
+      const returnDeferred: { resolve?: (handle: GameRuntimeHandle) => void } = {};
+      const cancelGame: CustomGameModule = {
+        id: "cancel-3d",
+        title: "Cancel 3D",
+        description: "Cancelled mid-import",
+        previewImage: "",
+        runtime: "babylon",
+        mount: () =>
+          new Promise<GameRuntimeHandle>((resolve) => {
+            returnDeferred.resolve = resolve;
+          }),
+      };
+      const cancelPromise = shell.launch(cancelGame);
+      await Promise.resolve();
+      expect(findBackdrops(container)).toHaveLength(1);
+      await shell.returnToLauncher();
+      expect(findBackdrops(container)).toHaveLength(0);
+      returnDeferred.resolve?.({ start: vi.fn(), dispose: vi.fn() });
+      await cancelPromise;
+      expect(findBackdrops(container)).toHaveLength(0);
+
+      // 3. shell.dispose() mid-import
+      const disposeDeferred: { resolve?: (handle: GameRuntimeHandle) => void } = {};
+      const disposeGame: CustomGameModule = {
+        id: "dispose-3d",
+        title: "Dispose 3D",
+        description: "Disposed mid-import",
+        previewImage: "",
+        runtime: "babylon",
+        mount: () =>
+          new Promise<GameRuntimeHandle>((resolve) => {
+            disposeDeferred.resolve = resolve;
+          }),
+      };
+      const disposePromise = shell.launch(disposeGame);
+      await Promise.resolve();
+      expect(findBackdrops(container)).toHaveLength(1);
+      shell.dispose();
+      expect(findBackdrops(container)).toHaveLength(0);
+      disposeDeferred.resolve?.({ start: vi.fn(), dispose: vi.fn() });
+      await disposePromise;
+      expect(findBackdrops(container)).toHaveLength(0);
+    });
+
+    it("does not allow a stale launch settlement to remove a newer launch's active backdrop", async () => {
+      const fake = createFakeEngine();
+      const { container } = createRichHostContainer();
+      const { input } = createMockInputController();
+      const shell = new GameRuntimeShell({
+        engine: fake.engine,
+        input,
+        launcherSceneKey: "launcher",
+        hostContainer: container as unknown as HTMLElement,
+      });
+
+      const firstDeferred: { resolve?: (handle: GameRuntimeHandle) => void } = {};
+      const secondDeferred: { resolve?: (handle: GameRuntimeHandle) => void } = {};
+
+      const firstGame: CustomGameModule = {
+        id: "first-3d",
+        title: "First 3D",
+        description: "Stale launch",
+        previewImage: "",
+        runtime: "babylon",
+        mount: () =>
+          new Promise<GameRuntimeHandle>((resolve) => {
+            firstDeferred.resolve = resolve;
+          }),
+      };
+      const secondGame: CustomGameModule = {
+        id: "second-3d",
+        title: "Second 3D",
+        description: "Newer launch",
+        previewImage: "",
+        runtime: "babylon",
+        mount: () =>
+          new Promise<GameRuntimeHandle>((resolve) => {
+            secondDeferred.resolve = resolve;
+          }),
+      };
+
+      const p1 = shell.launch(firstGame);
+      await Promise.resolve();
+      expect(findBackdrops(container).map((b) => b.dataset["shellLoadingGameId"])).toEqual([
+        "first-3d",
+      ]);
+
+      const p2 = shell.launch(secondGame);
+      await Promise.resolve();
+      expect(findBackdrops(container).map((b) => b.dataset["shellLoadingGameId"])).toEqual([
+        "second-3d",
+      ]);
+
+      // First (stale) launch settles while second is still loading
+      const firstDispose = vi.fn();
+      firstDeferred.resolve?.({ start: vi.fn(), dispose: firstDispose });
+      await p1;
+
+      expect(firstDispose).toHaveBeenCalledOnce();
+      // Second launch's backdrop MUST remain untouched!
+      expect(findBackdrops(container).map((b) => b.dataset["shellLoadingGameId"])).toEqual([
+        "second-3d",
+      ]);
+
+      // Now second launch settles cleanly
+      const secondStart = vi.fn();
+      secondDeferred.resolve?.({ start: secondStart, dispose: vi.fn() });
+      await p2;
+      expect(secondStart).toHaveBeenCalledOnce();
+      expect(findBackdrops(container)).toHaveLength(0);
+    });
+  });
 });

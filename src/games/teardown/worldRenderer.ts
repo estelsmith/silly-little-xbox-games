@@ -834,6 +834,49 @@ export class TeardownWorldRenderer {
     }
   }
 
+  prepareMissionEnvironment(sim: TeardownSimulation): void {
+    if (this.disposed) {
+      return;
+    }
+    this.explosionFlashIntensity = 0;
+    this.explosionLight.intensity = 0;
+    this.explosionLight.setEnabled(false);
+
+    if (this.lastMissionId !== sim.missionId) {
+      this.lastMissionId = sim.missionId;
+      this.applyMissionAtmosphere(sim);
+      this.buildMissionDecor(sim.staticDecor);
+    }
+  }
+
+  flushChunkBatch(sim: TeardownSimulation, maxCount: number): number {
+    if (this.disposed) {
+      return 0;
+    }
+    if (this.lastMissionId !== sim.missionId) {
+      this.prepareMissionEnvironment(sim);
+    }
+    const limit = Math.max(0, Math.floor(maxCount));
+    if (limit === 0 || !sim.world.hasDirtyChunks()) {
+      if (!sim.world.hasDirtyChunks()) {
+        this.lastWorldRevision = sim.worldRevision;
+      }
+      return 0;
+    }
+
+    const dirty = sim.world.consumeDirtyChunks(limit);
+    for (let i = 0; i < dirty.length; i += 1) {
+      const idx = dirty[i];
+      if (idx !== undefined) {
+        this.rebuildChunk(sim, idx);
+      }
+    }
+    if (!sim.world.hasDirtyChunks()) {
+      this.lastWorldRevision = sim.worldRevision;
+    }
+    return dirty.length;
+  }
+
   flushAllChunks(sim: TeardownSimulation): void {
     if (!sim.world.hasDirtyChunks()) {
       return;
@@ -860,15 +903,7 @@ export class TeardownWorldRenderer {
     // 1. Handle mission switches / full restarts / prep-snapshot restores via monotonic worldRevision
     if (sim.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = sim.worldRevision;
-      this.explosionFlashIntensity = 0;
-      this.explosionLight.intensity = 0;
-      this.explosionLight.setEnabled(false);
-
-      if (this.lastMissionId !== sim.missionId) {
-        this.lastMissionId = sim.missionId;
-        this.applyMissionAtmosphere(sim);
-        this.buildMissionDecor(sim.staticDecor);
-      }
+      this.prepareMissionEnvironment(sim);
       this.flushAllChunks(sim);
     } else if (sim.world.hasDirtyChunks()) {
       // Smooth incremental dirty chunk rebuilds during play

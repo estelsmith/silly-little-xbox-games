@@ -140,4 +140,91 @@ describe("MecchaModelCatalog", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("supports deferred autoLoad: false with concurrent loadAll progress callbacks and idempotent repeat calls", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+    let inFlight = 0;
+    let peakInFlight = 0;
+
+    const mockLoader = vi.fn(async (_source: string | ArrayBufferView, targetScene: Scene) => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      const mesh = new Mesh("deferred-mesh", targetScene);
+      return {
+        materials: [],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mesh.dispose();
+        },
+      } as unknown as AssetContainer;
+    });
+
+    const catalog = new MecchaModelCatalog(scene, {
+      loader: mockLoader,
+      onAllLoaded,
+      autoLoad: false,
+    });
+
+    expect(mockLoader).not.toHaveBeenCalled();
+    expect(catalog.areModelsReady()).toBe(false);
+
+    const progressEvents: Array<{ loaded: number; total: number; ok: boolean }> = [];
+    const ok = await catalog.loadAll({
+      concurrency: 3,
+      onModelLoaded: (loaded, total, _id, itemOk) => {
+        progressEvents.push({ loaded, total, ok: itemOk });
+      },
+    });
+
+    expect(ok).toBe(true);
+    expect(peakInFlight).toBeLessThanOrEqual(3);
+    expect(progressEvents).toHaveLength(10);
+    expect(progressEvents[9]).toEqual({ loaded: 10, total: 10, ok: true });
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.getLoadedModelCount()).toBe(10);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    // Repeat call resolves true immediately without re-loading
+    expect(await catalog.loadAll()).toBe(true);
+    expect(mockLoader).toHaveBeenCalledTimes(10);
+
+    catalog.dispose();
+    expect(await catalog.loadAll()).toBe(false);
+
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("completes loadAll synchronously without network fetches on NullEngine when autoLoad is false and no loader is provided", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+
+    const catalog = new MecchaModelCatalog(scene, { autoLoad: false, onAllLoaded });
+    expect(catalog.areModelsReady()).toBe(false);
+
+    const ok = await catalog.loadAll();
+    expect(ok).toBe(true);
+    expect(catalog.areModelsReady()).toBe(true);
+    expect(catalog.getLoadedModelCount()).toBe(0);
+    expect(onAllLoaded).toHaveBeenCalledOnce();
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

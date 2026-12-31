@@ -192,7 +192,7 @@ export class VoxelWorld {
 
   private readonly density: Float32Array;
   private readonly dirtyChunks = new Uint8Array(CHUNK_COUNT);
-  private hasDirtyChunks = false;
+  private dirtyFlag = false;
   // Reusable growable scratch buffers for zero-churn Surface Nets chunk meshing & raycasting
   private readonly scratchCellToVert: Int32Array;
   private readonly scratchCornerVals = new Float32Array(8);
@@ -226,7 +226,7 @@ export class VoxelWorld {
 
   markAllChunksDirty(): void {
     this.dirtyChunks.fill(1);
-    this.hasDirtyChunks = true;
+    this.dirtyFlag = true;
   }
 
   getChunkIndexAtWorld(wx: number, wy: number, wz: number): number {
@@ -648,7 +648,7 @@ export class VoxelWorld {
           }
         }
       }
-      this.hasDirtyChunks = true;
+      this.dirtyFlag = true;
     }
 
     return {
@@ -662,18 +662,32 @@ export class VoxelWorld {
     };
   }
 
-  consumeDirtyChunks(): number[] {
-    if (!this.hasDirtyChunks) {
+  hasDirtyChunks(): boolean {
+    return this.dirtyFlag;
+  }
+
+  consumeDirtyChunks(maxCount = CHUNK_COUNT): number[] {
+    if (!this.dirtyFlag) {
       return [];
     }
-    this.hasDirtyChunks = false;
+    const limit = Number.isFinite(maxCount) ? Math.max(0, Math.floor(maxCount)) : CHUNK_COUNT;
+    if (limit === 0) {
+      return [];
+    }
     const out: number[] = [];
+    let remainingDirty = false;
     for (let c = 0; c < CHUNK_COUNT; c += 1) {
       if (this.dirtyChunks[c] !== 0) {
-        this.dirtyChunks[c] = 0;
-        out.push(c);
+        if (out.length < limit) {
+          this.dirtyChunks[c] = 0;
+          out.push(c);
+        } else {
+          remainingDirty = true;
+          break;
+        }
       }
     }
+    this.dirtyFlag = remainingDirty;
     return out;
   }
 

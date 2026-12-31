@@ -43,6 +43,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       const state = window.__GAME_DEBUG__?.getState();
       return {
         loading: Boolean(state?.["loading"]),
+        tier1Ready: Boolean(state?.["tier1Ready"]),
         loadedModels: Number(state?.["loadedModels"] ?? 0),
         totalModels: Number(state?.["totalModels"] ?? 0),
         activeLights: Number(state?.["activeLights"] ?? 99),
@@ -51,6 +52,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       };
     });
     expect(initialMetrics.loading).toBe(false);
+    expect(initialMetrics.tier1Ready).toBe(true);
     expect(initialMetrics.loadedModels).toBe(65);
     expect(initialMetrics.totalModels).toBe(65);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);

@@ -21,6 +21,7 @@ import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Observer } from "@babylonjs/core/Misc/observable";
 import { Scene } from "@babylonjs/core/scene";
+import { runWideFovShaderWarmup, type WideFovWarmupPose } from "../../shared/babylonLoading.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import {
   CHARGER_PAD_POS,
@@ -51,6 +52,7 @@ import {
   PIPE_ID_TO_MODEL_ID,
   TOOL_MODEL_IDS,
   type DigModelId,
+  type DigModelWave1LoadOptions,
 } from "./modelCatalog.ts";
 import type { DigSimulation, PlacedLamp, SimEvent } from "./simulation.ts";
 import type { Vec3 } from "./voxelWorld.ts";
@@ -88,6 +90,7 @@ interface TreePlacement {
 
 export interface WorldRendererOptions {
   readonly modelLoader?: ModelContainerLoader;
+  readonly deferBuild?: boolean;
 }
 
 const DAY_SKY = new Color4(0.46, 0.77, 0.96, 1);
@@ -134,6 +137,24 @@ const BACKYARD_TREE_PLACEMENTS: readonly TreePlacement[] = [
   { x: 12.6, z: 22.4, scale: 1.25, yaw: 2.7, kind: "backyard-pine" },
 ];
 const FENCE_BAY_LENGTH = 2.0;
+const BACKYARD_WARMUP_POSES: readonly WideFovWarmupPose[] = [
+  // Pass 1: Wide-FOV diagonal sweep from SW corner across backyard lawn, house & trees
+  {
+    x: -16,
+    y: 6.5,
+    z: -14,
+    yaw: Math.atan2(20, 24),
+    pitch: Math.atan2(5, Math.hypot(20, 24)),
+  },
+  // Pass 2: Opposite NE corner sweep across shed shop, solar charger, 811 sign & fence
+  {
+    x: 13,
+    y: 6.5,
+    z: 12,
+    yaw: Math.atan2(-27, -18),
+    pitch: Math.atan2(5, Math.hypot(27, 18)),
+  },
+];
 
 function compareLampSortEntries(a: LampSortEntry, b: LampSortEntry): number {
   return a.distSq - b.distSq;
@@ -302,8 +323,8 @@ export class WorldRenderer {
   private readonly glbSpinNodes: TransformNode[] = [];
   private activeToolTier = -1;
 
-  private readonly targetRing: Mesh;
-  private readonly targetRingMat: StandardMaterial;
+  private targetRing: Mesh | null = null;
+  private targetRingMat: StandardMaterial | null = null;
   private readonly targetRingQuat = new Quaternion();
 
   // Hidden prototypes + hardware-instanced dynamic meshes (fallbacks when .glb models aren't loaded)
@@ -312,19 +333,19 @@ export class WorldRenderer {
   private readonly lootModelInstances = new Map<string, ModelInstance>();
   private readonly pipeMeshes = new Map<string, Mesh>();
   private readonly pipeModelInstances = new Map<string, ModelInstance>();
-  private dynamitePrototype: Mesh | null;
+  private dynamitePrototype: Mesh | null = null;
   private readonly dynamiteMeshes = new Map<string, InstancedMesh>();
   private readonly dynamiteModelInstances = new Map<string, ModelInstance>();
 
   // Placed Glow Lamps: glTF caged work-lantern instances (or fallback ThinInstance spheres)
-  private lampMesh: Mesh | null;
+  private lampMesh: Mesh | null = null;
   private readonly lampMatrices = new Float32Array(MAX_PLACED_LAMPS * 16);
   private readonly syncedLampRefs: (PlacedLamp | undefined)[] = [];
   private readonly lampModelInstances = new Map<string, ModelInstance>();
 
   // Single ThinInstance mesh + shared material for all pooled 3D debris particles
-  private readonly debrisMesh: Mesh;
-  private readonly debrisMaterial: StandardMaterial;
+  private debrisMesh: Mesh | null = null;
+  private debrisMaterial: StandardMaterial | null = null;
   private readonly debrisPool: DebrisParticle[] = [];
   private readonly debrisMatrices = new Float32Array(DEBRIS_POOL_SIZE * 16);
   private readonly debrisColors = new Float32Array(DEBRIS_POOL_SIZE * 4);
@@ -348,10 +369,13 @@ export class WorldRenderer {
   private readonly fenceBayMat = new Matrix();
   private readonly fenceCombinedMat = new Matrix();
 
-  private readonly chargerHalo: Mesh;
-  private readonly shedBeacon: Mesh;
-  private readonly shedSign: Mesh;
+  private chargerHalo: Mesh | null = null;
+  private shedBeacon: Mesh | null = null;
+  private shedSign: Mesh | null = null;
   private readonly cloudNodes: TransformNode[] = [];
+  private backyardBuilt = false;
+  private toolsAndVfxBuilt = false;
+  private suppressAutoUpgrade = false;
   private elapsedTime = 0;
   private lastWorldRevision = -1;
   private lastLightSortX = Number.NaN;
@@ -371,6 +395,7 @@ export class WorldRenderer {
     this.camera.minZ = 0.08;
     this.camera.maxZ = 120;
     this.camera.fov = 1.05;
+    this.camera.layerMask = 0x0fffffff;
 
     // Scene lighting & atmospheric fog
     this.scene.clearColor = DAY_SKY.clone();
@@ -446,28 +471,6 @@ export class WorldRenderer {
     );
     this.vaultLootMaterial.maxSimultaneousLights = MAX_TERRAIN_LIGHTS;
 
-    // Hidden prototype meshes for fallback hardware-instanced revealed loot
-    this.buildLootPrototypes();
-
-    // Hidden cylinder prototype for fallback thrown dynamite instances
-    this.dynamitePrototype = CreateCylinder(
-      "dynamiteProto",
-      { height: 0.34, diameter: 0.12, tessellation: 8 },
-      scene,
-    );
-    this.dynamitePrototype.material = this.dynamiteMaterial;
-    this.dynamitePrototype.isVisible = false;
-    this.dynamitePrototype.isPickable = false;
-
-    // Fallback ThinInstance sphere mesh for placed Glow Lamps when .glb isn't loaded
-    this.lampMesh = CreateSphere("placedLampsInstanced", { diameter: 0.24, segments: 8 }, scene);
-    this.lampMesh.material = this.lampBulbMaterial;
-    this.lampMesh.isPickable = false;
-    this.lampMesh.alwaysSelectAsActiveMesh = true;
-    this.lampMesh.thinInstanceSetBuffer("matrix", this.lampMatrices, 16, false);
-    this.lampMesh.thinInstanceCount = 0;
-    this.lampMesh.setEnabled(false);
-
     for (let c = 0; c < this.sim.world.chunkCount; c += 1) {
       const mesh = new Mesh(`terrainChunk_${String(c)}`, scene);
       mesh.material = this.terrainMaterial;
@@ -478,22 +481,97 @@ export class WorldRenderer {
       this.chunkBufferCapacities.push(0);
     }
 
-    // Build backyard surface terrain, signs, beacons & initial synchronous fallback props
+    // First-person held tool viewmodel anchor (populated in buildToolsAndVfxStage)
+    this.toolRoot = new TransformNode("toolRoot", scene);
+    this.toolRoot.parent = this.camera;
+    this.toolRoot.position.set(0.38, -0.34, 0.72);
+
+    const deferBuild = options.deferBuild === true;
+    this.suppressAutoUpgrade = deferBuild;
+
+    // Load Wave 1 surface + starter tool .glb models immediately (or defer when progressive); lazy-load Wave 2 underground models on demand
+    this.models = new DigModelCatalog(scene, {
+      ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      autoLoad: !deferBuild,
+      onSurfaceReady: () => {
+        if (!this.disposed && !this.suppressAutoUpgrade) {
+          this.upgradeSurfaceModels();
+        }
+      },
+      onModelLoaded: (id) => {
+        if (!this.disposed && !this.suppressAutoUpgrade) {
+          this.handleModelLoaded(id);
+        }
+      },
+    });
+
+    // Rebuild all voxel terrain chunks cleanly after WebGL context loss/restore (e.g. Xbox Quick Resume)
+    this.contextRestoredObserver = this.scene.getEngine().onContextRestoredObservable.add(() => {
+      if (this.disposed) {
+        return;
+      }
+      this.handleContextRestored();
+    });
+
+    this.lastWorldRevision = this.sim.worldRevision;
+    if (!deferBuild) {
+      this.buildBackyardStage();
+      this.buildToolsAndVfxStage();
+      this.syncDynamicWorld(0);
+      this.rebuildDirtyChunks();
+    }
+  }
+
+  buildBackyardStage(): void {
+    if (this.disposed || this.backyardBuilt) {
+      return;
+    }
+    this.backyardBuilt = true;
     const stations = this.buildBackyardEnvironment();
     this.chargerHalo = stations.chargerHalo;
     this.shedBeacon = stations.shedBeacon;
     this.shedSign = stations.shedSign;
+  }
 
-    // Build first-person held tool viewmodel
-    this.toolRoot = new TransformNode("toolRoot", scene);
-    this.toolRoot.parent = this.camera;
-    this.toolRoot.position.set(0.38, -0.34, 0.72);
+  buildToolsAndVfxStage(): void {
+    if (this.disposed || this.toolsAndVfxBuilt) {
+      return;
+    }
+    this.toolsAndVfxBuilt = true;
+
+    // Hidden prototype meshes for fallback hardware-instanced revealed loot
+    this.buildLootPrototypes();
+
+    // Hidden cylinder prototype for fallback thrown dynamite instances
+    this.dynamitePrototype = CreateCylinder(
+      "dynamiteProto",
+      { height: 0.34, diameter: 0.12, tessellation: 8 },
+      this.scene,
+    );
+    this.dynamitePrototype.material = this.dynamiteMaterial;
+    this.dynamitePrototype.isVisible = false;
+    this.dynamitePrototype.isPickable = false;
+
+    // Fallback ThinInstance sphere mesh for placed Glow Lamps when .glb isn't loaded
+    this.lampMesh = CreateSphere(
+      "placedLampsInstanced",
+      { diameter: 0.24, segments: 8 },
+      this.scene,
+    );
+    this.lampMesh.material = this.lampBulbMaterial;
+    this.lampMesh.isPickable = false;
+    this.lampMesh.alwaysSelectAsActiveMesh = true;
+    this.lampMesh.thinInstanceSetBuffer("matrix", this.lampMatrices, 16, false);
+    this.lampMesh.thinInstanceCount = 0;
+    this.lampMesh.setEnabled(false);
+
+    // Fallback first-person held tool viewmodels
     this.buildFallbackToolViewmodels();
 
     // Build 3D dig target indicator ring
     this.targetRingMat = createSolidMat(
       "targetRingMat",
-      scene,
+      this.scene,
       new Color3(0.2, 0.92, 0.4),
       new Color3(0.18, 0.82, 0.32),
     );
@@ -502,7 +580,7 @@ export class WorldRenderer {
     this.targetRing = CreateTorus(
       "targetRing",
       { diameter: 1.4, thickness: 0.07, tessellation: 24 },
-      scene,
+      this.scene,
     );
     this.targetRing.material = this.targetRingMat;
     this.targetRing.rotationQuaternion = this.targetRingQuat;
@@ -510,9 +588,9 @@ export class WorldRenderer {
     this.targetRing.setEnabled(false);
 
     // Pre-allocate pooled 3D debris particles rendered via 1 ThinInstance mesh + 1 shared material
-    this.debrisMaterial = createSolidMat("debrisMatShared", scene, Color3.White());
+    this.debrisMaterial = createSolidMat("debrisMatShared", this.scene, Color3.White());
     this.debrisMaterial.maxSimultaneousLights = MAX_TERRAIN_LIGHTS;
-    this.debrisMesh = CreateBox("debrisInstanced", { size: 0.16 }, scene);
+    this.debrisMesh = CreateBox("debrisInstanced", { size: 0.16 }, this.scene);
     this.debrisMesh.material = this.debrisMaterial;
     this.debrisMesh.isPickable = false;
     this.debrisMesh.alwaysSelectAsActiveMesh = true;
@@ -540,33 +618,37 @@ export class WorldRenderer {
         maxLife: 0.6,
       });
     }
+  }
 
-    // Load Wave 1 surface + starter tool .glb models immediately; lazy-load Wave 2 underground models on demand
-    this.models = new DigModelCatalog(scene, {
-      ...(options.modelLoader ? { loader: options.modelLoader } : {}),
-      onSurfaceReady: () => {
-        if (!this.disposed) {
-          this.upgradeSurfaceModels();
-        }
-      },
-      onModelLoaded: (id) => {
-        if (!this.disposed) {
-          this.handleModelLoaded(id);
-        }
-      },
-    });
+  startWave1ModelLoad(options?: DigModelWave1LoadOptions): Promise<boolean> {
+    return this.models.loadWave1(options);
+  }
 
-    // Rebuild all voxel terrain chunks cleanly after WebGL context loss/restore (e.g. Xbox Quick Resume)
-    this.contextRestoredObserver = this.scene.getEngine().onContextRestoredObservable.add(() => {
-      if (this.disposed) {
-        return;
-      }
-      this.handleContextRestored();
-    });
+  cancelWave1ModelLoad(): void {
+    this.models.cancelWave1Load();
+  }
 
-    this.lastWorldRevision = this.sim.worldRevision;
-    this.syncDynamicWorld(0);
-    this.rebuildDirtyChunks();
+  applyLoadedSurfaceModels(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.suppressAutoUpgrade = false;
+    this.upgradeSurfaceModels();
+  }
+
+  runShaderWarmup(): void {
+    if (this.disposed || this.scene.isDisposed) {
+      return;
+    }
+    try {
+      runWideFovShaderWarmup(this.scene, this.camera, {
+        warmupFov: 1.55,
+        poses: BACKYARD_WARMUP_POSES,
+        renderRestoredFrame: false,
+      });
+    } finally {
+      this.elapsedTime = 0;
+    }
   }
 
   areModelsReady(): boolean {
@@ -1456,9 +1538,11 @@ export class WorldRenderer {
       Math.PI / 2,
     );
     // Align crisp DynamicTexture SHED SHOP sign onto the upper red gable facade
-    this.shedSign.unfreezeWorldMatrix();
-    this.shedSign.position.set(SHED_TERMINAL_POS.x - 0.42, 2.74, SHED_TERMINAL_POS.z);
-    freezeStaticMesh(this.shedSign);
+    if (this.shedSign) {
+      this.shedSign.unfreezeWorldMatrix();
+      this.shedSign.position.set(SHED_TERMINAL_POS.x - 0.42, 2.74, SHED_TERMINAL_POS.z);
+      freezeStaticMesh(this.shedSign);
+    }
 
     // 3. Solar Battery Charger Pad + Framed Solar Panel Array (facing East +X)
     this.placeStaticModel(
@@ -1595,10 +1679,10 @@ export class WorldRenderer {
     this.chunkPadColors = new Float32Array(nextLen);
   }
 
-  rebuildDirtyChunks(): void {
-    const dirty = this.sim.world.consumeDirtyChunks();
+  rebuildDirtyChunks(maxCount?: number): number {
+    const dirty = this.sim.world.consumeDirtyChunks(maxCount);
     if (dirty.length === 0) {
-      return;
+      return 0;
     }
 
     for (const chunkIdx of dirty) {
@@ -1672,6 +1756,7 @@ export class WorldRenderer {
         freezeStaticMesh(mesh);
       }
     }
+    return dirty.length;
   }
 
   private flushDynamicWorld(): void {
@@ -1722,8 +1807,10 @@ export class WorldRenderer {
     for (const p of this.debrisPool) {
       p.active = false;
     }
-    this.debrisMesh.thinInstanceCount = 0;
-    this.debrisMesh.setEnabled(false);
+    if (this.debrisMesh) {
+      this.debrisMesh.thinInstanceCount = 0;
+      this.debrisMesh.setEnabled(false);
+    }
     this.debrisHadActive = false;
   }
 
@@ -1897,45 +1984,51 @@ export class WorldRenderer {
 
     // 5. Target dig ring projection
     const target = this.sim.currentTarget;
-    if (target && this.sim.mode === "playing") {
-      const shovel = this.sim.getShovelTier();
-      const canDig =
-        target.insideDigZone &&
-        !target.isBedrock &&
-        target.stratum.hardness <= shovel.maxHardness &&
-        this.sim.battery > 0.01;
-      this.targetRing.setEnabled(true);
-      this.targetRing.position.set(
-        target.point.x + target.normal.x * 0.05,
-        target.point.y + target.normal.y * 0.05,
-        target.point.z + target.normal.z * 0.05,
-      );
-      alignUpToNormal(
-        target.normal.x,
-        target.normal.y,
-        target.normal.z,
-        this.scratchNormal,
-        this.scratchAxis,
-        this.targetRingQuat,
-      );
-      const scale = shovel.digRadius * 0.78;
-      this.targetRing.scaling.set(scale, scale, scale);
-      if (canDig) {
-        this.targetRingMat.diffuseColor.set(0.2, 0.92, 0.42);
-        this.targetRingMat.emissiveColor.set(0.18, 0.85, 0.36);
+    if (this.targetRing && this.targetRingMat) {
+      if (target && this.sim.mode === "playing") {
+        const shovel = this.sim.getShovelTier();
+        const canDig =
+          target.insideDigZone &&
+          !target.isBedrock &&
+          target.stratum.hardness <= shovel.maxHardness &&
+          this.sim.battery > 0.01;
+        this.targetRing.setEnabled(true);
+        this.targetRing.position.set(
+          target.point.x + target.normal.x * 0.05,
+          target.point.y + target.normal.y * 0.05,
+          target.point.z + target.normal.z * 0.05,
+        );
+        alignUpToNormal(
+          target.normal.x,
+          target.normal.y,
+          target.normal.z,
+          this.scratchNormal,
+          this.scratchAxis,
+          this.targetRingQuat,
+        );
+        const scale = shovel.digRadius * 0.78;
+        this.targetRing.scaling.set(scale, scale, scale);
+        if (canDig) {
+          this.targetRingMat.diffuseColor.set(0.2, 0.92, 0.42);
+          this.targetRingMat.emissiveColor.set(0.18, 0.85, 0.36);
+        } else {
+          this.targetRingMat.diffuseColor.set(0.95, 0.32, 0.22);
+          this.targetRingMat.emissiveColor.set(0.88, 0.25, 0.16);
+        }
       } else {
-        this.targetRingMat.diffuseColor.set(0.95, 0.32, 0.22);
-        this.targetRingMat.emissiveColor.set(0.88, 0.25, 0.16);
+        this.targetRing.setEnabled(false);
       }
-    } else {
-      this.targetRing.setEnabled(false);
     }
 
     // 6. Animate ambient station beacons & clouds
-    this.chargerHalo.rotation.y = this.elapsedTime * 1.1;
-    this.shedBeacon.rotation.y = -this.elapsedTime * 0.9;
-    const pulse = 1 + Math.sin(this.elapsedTime * 3.2) * 0.05;
-    this.chargerHalo.scaling.set(pulse, 1, pulse);
+    if (this.chargerHalo) {
+      this.chargerHalo.rotation.y = this.elapsedTime * 1.1;
+      const pulse = 1 + Math.sin(this.elapsedTime * 3.2) * 0.05;
+      this.chargerHalo.scaling.set(pulse, 1, pulse);
+    }
+    if (this.shedBeacon) {
+      this.shedBeacon.rotation.y = -this.elapsedTime * 0.9;
+    }
     if (!worldChanged) {
       for (let i = 0; i < this.cloudNodes.length; i += 1) {
         const cloud = this.cloudNodes[i];
@@ -1951,7 +2044,7 @@ export class WorldRenderer {
     this.syncDynamicWorld(animDt);
   }
 
-  private syncDynamicWorld(dt: number): void {
+  syncDynamicWorld(dt: number): void {
     // Loot instances (bespoke .glb per treasure ID, with fallback primitives when unloaded)
     this.activeLootIds.clear();
     for (const item of this.sim.lootItems) {
@@ -2335,18 +2428,20 @@ export class WorldRenderer {
       activeCount += 1;
     }
 
-    if (activeCount > 0) {
-      this.debrisMesh.thinInstanceCount = activeCount;
-      this.debrisMesh.thinInstanceBufferUpdated("matrix");
-      this.debrisMesh.thinInstanceBufferUpdated("color");
-      if (!this.debrisHadActive) {
-        this.debrisMesh.setEnabled(true);
-        this.debrisHadActive = true;
+    if (this.debrisMesh) {
+      if (activeCount > 0) {
+        this.debrisMesh.thinInstanceCount = activeCount;
+        this.debrisMesh.thinInstanceBufferUpdated("matrix");
+        this.debrisMesh.thinInstanceBufferUpdated("color");
+        if (!this.debrisHadActive) {
+          this.debrisMesh.setEnabled(true);
+          this.debrisHadActive = true;
+        }
+      } else if (this.debrisHadActive) {
+        this.debrisMesh.thinInstanceCount = 0;
+        this.debrisMesh.setEnabled(false);
+        this.debrisHadActive = false;
       }
-    } else if (this.debrisHadActive) {
-      this.debrisMesh.thinInstanceCount = 0;
-      this.debrisMesh.setEnabled(false);
-      this.debrisHadActive = false;
     }
   }
 
@@ -2417,9 +2512,12 @@ export class WorldRenderer {
     }
     this.fallbackToolMatTiers.clear();
 
-    this.shedSign.dispose();
-    this.shedBeacon.dispose();
-    this.chargerHalo.dispose();
+    this.shedSign?.dispose();
+    this.shedSign = null;
+    this.shedBeacon?.dispose();
+    this.shedBeacon = null;
+    this.chargerHalo?.dispose();
+    this.chargerHalo = null;
     for (const mesh of this.staticEnvironmentMeshes) {
       mesh.dispose();
     }
@@ -2450,16 +2548,20 @@ export class WorldRenderer {
     this.lampMesh = null;
     this.lampBulbMaterial?.dispose();
     this.lampBulbMaterial = null;
-    this.debrisMesh.dispose();
-    this.debrisMaterial.dispose();
+    this.debrisMesh?.dispose();
+    this.debrisMesh = null;
+    this.debrisMaterial?.dispose();
+    this.debrisMaterial = null;
     for (const mesh of this.chunkMeshes) {
       mesh.dispose();
     }
     this.chunkMeshes.length = 0;
     this.chunkBufferCapacities.length = 0;
     this.terrainMaterial.dispose();
-    this.targetRing.dispose();
-    this.targetRingMat.dispose();
+    this.targetRing?.dispose();
+    this.targetRing = null;
+    this.targetRingMat?.dispose();
+    this.targetRingMat = null;
 
     for (const light of this.lampLights) {
       light.dispose();

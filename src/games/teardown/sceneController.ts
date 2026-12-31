@@ -1,6 +1,14 @@
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
+import {
+  createBabylonStartupSession,
+  resolveLoadingInputMode,
+  runWideFovShaderWarmup,
+  type BabylonLoadingTheme,
+  type BabylonStartupSession,
+  type WideFovWarmupPose,
+} from "../../shared/babylonLoading.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
@@ -8,6 +16,7 @@ import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { TeardownAudio } from "./audio.ts";
 import {
+  CHUNK_COUNT,
   GAME_ID,
   GAME_TITLE,
   PLAYER_EYE_CROUCH,
@@ -39,10 +48,55 @@ const FIXED_STEP_SECONDS = 1 / 60;
 const BASE_CAMERA_FOV = 1.0;
 const SPRINT_CAMERA_FOV = 1.07;
 const VEHICLE_CAMERA_FOV = 1.08;
+const WARMUP_CAMERA_FOV = 1.55;
+const STARTUP_CHUNK_BATCH_SIZE = 6;
 const MOUSE_LOOK_SENSITIVITY = 0.0024;
 const STICK_YAW_SPEED = 2.45;
 const STICK_PITCH_SPEED = 1.85;
 const MAX_MOUSE_DELTA_PX = 160;
+
+function createWarmupPose(
+  x: number,
+  y: number,
+  z: number,
+  targetX: number,
+  targetY: number,
+  targetZ: number,
+): WideFovWarmupPose {
+  const dx = targetX - x;
+  const dy = targetY - y;
+  const dz = targetZ - z;
+  return {
+    x,
+    y,
+    z,
+    yaw: Math.atan2(dx, dz),
+    pitch: Math.atan2(-dy, Math.hypot(dx, dz)),
+  };
+}
+
+const TEARDOWN_WARMUP_POSES: readonly WideFovWarmupPose[] = [
+  // Pass 1: Southwest corner wide sweep across Lee Chemicals compound
+  createWarmupPose(4, 15, 4, WORLD_SIZE_X - 10, 2.5, WORLD_SIZE_Z - 10),
+  // Pass 2: Northeast corner opposite sweep across compound & horizon
+  createWarmupPose(WORLD_SIZE_X - 4, 15, WORLD_SIZE_Z - 4, 10, 2.5, 10),
+];
+
+const TEARDOWN_LOADING_THEME: BabylonLoadingTheme = {
+  background: "radial-gradient(ellipse at 50% 22%, #1d2838 0%, #0f141c 58%, #090c11 100%)",
+  cardBackground: "rgba(15, 20, 28, 0.94)",
+  cardBorder: "rgba(249, 115, 22, 0.55)",
+  accentColor: "#f97316",
+  barGradient: "linear-gradient(90deg, #ea580c, #f97316, #fbbf24)",
+  titleColor: "#f8fafc",
+  eyebrowColor: "#fbbf24",
+  subtitleColor: "#cbd5e1",
+  stageColor: "#fff7ed",
+  detailColor: "#94a3b8",
+  keycapBg: "rgba(249, 115, 22, 0.16)",
+  keycapBorder: "rgba(249, 115, 22, 0.5)",
+  titleShadow: "0 4px 22px rgba(249, 115, 22, 0.35)",
+};
 
 const VALID_MISSION_IDS: readonly MissionId[] = [
   "lee-chemicals",
@@ -162,6 +216,8 @@ export interface TeardownSceneControllerOptions {
   readonly modelLoader?: ModelContainerLoader;
   readonly storage?: StorageLike | null;
   readonly startInTitle?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
 }
 
 export class TeardownSceneController {
@@ -173,11 +229,14 @@ export class TeardownSceneController {
   public readonly audio: TeardownAudio;
   public readonly hud: TeardownHud;
 
+  private readonly scene: Scene;
   private readonly canvas: HTMLCanvasElement;
   private readonly context: CustomGameContext;
   private readonly storage: StorageLike | null | undefined;
+  private readonly startup: BabylonStartupSession;
 
   private saveData: TeardownSaveData;
+
   private isPaused = false;
   private mapOpen = false;
   private frozen = false;
@@ -218,6 +277,7 @@ export class TeardownSceneController {
   private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
 
   constructor(options: TeardownSceneControllerOptions) {
+    this.scene = options.scene;
     this.canvas = options.canvas;
     this.context = options.context;
     this.storage = options.storage;
@@ -236,6 +296,32 @@ export class TeardownSceneController {
     this.camera.fov = BASE_CAMERA_FOV;
     options.scene.activeCamera = this.camera;
 
+    this.startup = createBabylonStartupSession({
+      scene: options.scene,
+      container: options.container,
+      camera: this.camera,
+      ...(options.progressiveLoading !== undefined
+        ? { progressiveLoading: options.progressiveLoading }
+        : {}),
+      ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+      isContextCancelled: () => this.disposed || this.returnedToLauncher,
+      overlay: {
+        gameId: GAME_ID,
+        eyebrow: "LEE CHEMICALS • PRECISION VOXEL HEIST",
+        title: "TEARDOWN",
+        subtitle: "Plan the Route · Rig the Detonators · Beat the 60-Second Alarm",
+        initialStage: "INITIALIZING",
+        initialDetail: "Preparing Lee Chemicals compound...",
+        theme: TEARDOWN_LOADING_THEME,
+        initialWidth: options.fittedWidth,
+        initialHeight: options.fittedHeight,
+        visibleInitially: true,
+      },
+    });
+    if (this.startup.isLoading()) {
+      this.syncLoadingHints();
+    }
+
     // 2. Load persistence, simulation, audio, compiled 3D catalog, world & entities
     this.saveData = loadTeardownSave(this.storage);
     this.sim = new TeardownSimulation("lee-chemicals", options.startInTitle ?? true);
@@ -246,8 +332,9 @@ export class TeardownSceneController {
 
     this.catalog = new TeardownModelCatalog(options.scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      autoLoad: !this.startup.progressive,
       onAllLoaded: () => {
-        if (this.disposed) {
+        if (this.disposed || this.startup.isLoading()) {
           return;
         }
         this.worldRenderer.rebuildModels();
@@ -258,8 +345,19 @@ export class TeardownSceneController {
     this.entities3d = new TeardownEntities3D(options.scene, this.catalog);
 
     // 3. Wire DOM HUD & Tactical Blueprint Map
+    const guardHudAction = <Args extends unknown[]>(
+      fn: (...args: Args) => void,
+    ): ((...args: Args) => void) => {
+      return (...args: Args) => {
+        if (this.startup.isLoading()) {
+          return;
+        }
+        fn(...args);
+      };
+    };
+
     const hudActions: HudActions = {
-      onSelectMission: (missionId) => {
+      onSelectMission: guardHudAction((missionId) => {
         this.audio.unlock();
         this.audio.playUiMove();
         this.isPaused = false;
@@ -270,47 +368,47 @@ export class TeardownSceneController {
           startPlaying: false,
         });
         this.syncPresentation(0, []);
-      },
-      onToggleSandbox: () => {
+      }),
+      onToggleSandbox: guardHudAction(() => {
         this.audio.unlock();
         this.audio.playUiClick();
         this.sim.setSandbox(!this.sim.sandbox);
         this.syncPresentation(0, []);
-      },
-      onToggleRelaxedTimer: () => {
+      }),
+      onToggleRelaxedTimer: guardHudAction(() => {
         this.audio.unlock();
         this.audio.playUiClick();
         this.sim.setRelaxedTimer(!this.sim.relaxedTimer);
         this.persistRelaxedTimer(this.sim.relaxedTimer);
         this.syncPresentation(0, []);
-      },
-      onStartMission: () => {
+      }),
+      onStartMission: guardHudAction(() => {
         this.audio.unlock();
         this.audio.playUiClick();
         this.startMissionFlow(this.sim.missionId, this.sim.sandbox);
-      },
-      onResume: () => {
+      }),
+      onResume: guardHudAction(() => {
         this.audio.unlock();
         this.audio.playUiClick();
         this.resumeFromOverlay();
-      },
-      onCloseMap: () => {
+      }),
+      onCloseMap: guardHudAction(() => {
         this.audio.unlock();
         this.audio.playUiClick();
         this.mapOpen = false;
         this.postResumeGuardFrames = 1;
         this.latchIfTriggerHeld();
         this.syncPresentation(0, []);
-      },
-      onSavePrepSnapshot: () => {
+      }),
+      onSavePrepSnapshot: guardHudAction(() => {
         this.audio.unlock();
         if (this.sim.phase !== "alarm") {
           this.audio.playUiClick();
           this.sim.capturePrepSnapshot();
           this.syncPresentation(0, []);
         }
-      },
-      onRetryFromPrep: () => {
+      }),
+      onRetryFromPrep: guardHudAction(() => {
         this.audio.unlock();
         if (this.sim.retryFromPrep()) {
           this.audio.playUiClick();
@@ -320,8 +418,8 @@ export class TeardownSceneController {
           this.latchIfTriggerHeld();
           this.syncPresentation(0, []);
         }
-      },
-      onRestartMission: () => {
+      }),
+      onRestartMission: guardHudAction(() => {
         this.audio.unlock();
         this.audio.playUiClick();
         this.isPaused = false;
@@ -330,8 +428,8 @@ export class TeardownSceneController {
         this.latchIfTriggerHeld();
         this.sim.restartMission();
         this.syncPresentation(0, []);
-      },
-      onNextMission: () => {
+      }),
+      onNextMission: guardHudAction(() => {
         this.audio.unlock();
         this.audio.playUiClick();
         const nextIndex = (this.sim.mission.index + 1) % MISSIONS.length;
@@ -339,8 +437,8 @@ export class TeardownSceneController {
         if (nextMission) {
           this.startMissionFlow(nextMission.id, this.sim.sandbox);
         }
-      },
-      onReturnToTitle: () => {
+      }),
+      onReturnToTitle: guardHudAction(() => {
         this.audio.unlock();
         this.audio.playUiClick();
         this.isPaused = false;
@@ -352,23 +450,23 @@ export class TeardownSceneController {
           startPlaying: false,
         });
         this.syncPresentation(0, []);
-      },
-      onReturnToLauncher: () => {
+      }),
+      onReturnToLauncher: guardHudAction(() => {
         this.triggerReturnToLauncher();
-      },
-      onToggleMute: () => {
+      }),
+      onToggleMute: guardHudAction(() => {
         const nextMuted = !this.audio.isMuted();
         this.audio.setMuted(nextMuted);
         this.hud.setMuted(nextMuted);
         this.syncHudOnly();
-      },
-      onSelectTool: (toolId) => {
+      }),
+      onSelectTool: guardHudAction((toolId) => {
         this.audio.unlock();
         this.postResumeGuardFrames = 1;
         this.latchIfTriggerHeld();
         this.sim.selectTool(toolId);
         this.syncPresentation(0, []);
-      },
+      }),
     };
     this.hud = new TeardownHud(options.container, hudActions);
     this.hud.resize(options.fittedWidth, options.fittedHeight);
@@ -409,6 +507,7 @@ export class TeardownSceneController {
       if (this.wasPointerLocked && !locked) {
         const shouldIgnore =
           this.intentionalPointerUnlock ||
+          this.startup.isLoading() ||
           this.debugPanelPaused ||
           this.frozen ||
           this.sim.mode !== "playing" ||
@@ -433,6 +532,7 @@ export class TeardownSceneController {
     this.handleDocumentMouseMove = (event: MouseEvent): void => {
       if (
         !this.isPointerLocked() ||
+        this.startup.isLoading() ||
         this.debugPanelPaused ||
         this.frozen ||
         this.sim.mode !== "playing" ||
@@ -462,11 +562,161 @@ export class TeardownSceneController {
       document.addEventListener("mousemove", this.handleDocumentMouseMove);
     }
 
-    // 5. Register GameDebugHandle
+    // 5. Register GameDebugHandle synchronously
     this.context.debug?.register(this.createDebugHandle());
 
-    // 6. Initial synchronous render & HUD sync
+    // 6. Launch progressive startup OR initial synchronous render & HUD sync
+    if (this.startup.progressive) {
+      void this.runProgressiveStartup();
+    } else {
+      this.syncPresentation(0, []);
+    }
+  }
+
+  private syncLoadingHints(): void {
+    this.startup.tickLoading(this.context.input, {
+      debugPaused: true,
+      debugInputModeOverride: this.debugInputModeOverride,
+      onCancel: () => {},
+    });
+  }
+
+  private runShaderWarmup(): void {
+    if (this.scene.isDisposed) {
+      return;
+    }
+    runWideFovShaderWarmup(this.scene, this.camera, {
+      warmupFov: WARMUP_CAMERA_FOV,
+      poses: TEARDOWN_WARMUP_POSES,
+      renderRestoredFrame: false,
+      isCancelled: () => this.startup.isCancelled(),
+    });
+  }
+
+  private finishLoading(): void {
+    if (!this.startup.isLoading()) {
+      return;
+    }
+    this.startup.finish();
     this.syncPresentation(0, []);
+  }
+
+  private async runProgressiveStartup(): Promise<void> {
+    const { yielder } = this.startup;
+    let modelLoadHandle: ReturnType<TeardownModelCatalog["loadModels"]> | null = null;
+
+    try {
+      // Stage 0 (0% -> 10%): Paint Frame 0 opaque overlay, then kick off 12-GLB concurrent fetch
+      this.startup.setProgress(0.04, "INITIALIZING", "Preparing Lee Chemicals compound...");
+      await yielder.yieldFrame();
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      const totalModels = this.catalog.getTotalModelCount();
+      let modelsLoaded = this.catalog.getLoadedModelCount();
+      let inModelAwaitStage = false;
+      modelLoadHandle = this.catalog.loadModels({
+        concurrency: 6,
+        onModelLoaded: (loaded, total) => {
+          modelsLoaded = loaded;
+          if (inModelAwaitStage && !this.startup.isCancelled()) {
+            const frac = total > 0 ? loaded / total : 1;
+            this.startup.setProgress(
+              0.58 + frac * 0.22,
+              "LOADING 3D ASSETS",
+              `Loading demolition rigs & vehicles (${String(loaded)}/${String(total)})...`,
+            );
+          }
+        },
+      });
+      this.startup.trackQueue(modelLoadHandle);
+      this.startup.setProgress(0.1, "BUILDING COMPOUND", "Setting golden-hour yard lighting...");
+
+      // Stage 1 (10% -> 58%): Apply mission atmosphere & static decor, then batch-mesh 36 chunks (6/frame)
+      this.worldRenderer.prepareMissionEnvironment(this.sim);
+      await yielder.yieldFrame();
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      let meshedChunks = 0;
+      while (this.sim.world.hasDirtyChunks()) {
+        const batchCount = this.worldRenderer.flushChunkBatch(this.sim, STARTUP_CHUNK_BATCH_SIZE);
+        if (batchCount === 0) {
+          break;
+        }
+        meshedChunks = Math.min(CHUNK_COUNT, meshedChunks + batchCount);
+        const chunkFrac = CHUNK_COUNT > 0 ? meshedChunks / CHUNK_COUNT : 1;
+        this.startup.setProgress(
+          0.14 + chunkFrac * 0.44,
+          "MESHING VOXEL COMPOUND",
+          `Meshing destructible terrain (${String(meshedChunks)}/${String(CHUNK_COUNT)} chunks)...`,
+        );
+        await yielder.yieldFrame();
+        if (this.startup.isCancelled()) {
+          return;
+        }
+      }
+
+      // Stage 2 (58% -> 82%): Await 12 GLBs -> rebuild world & entity models + initial sync
+      inModelAwaitStage = true;
+      const modelFracStart = totalModels > 0 ? modelsLoaded / totalModels : 1;
+      this.startup.setProgress(
+        0.58 + modelFracStart * 0.22,
+        "LOADING 3D ASSETS",
+        `Loading demolition rigs & vehicles (${String(modelsLoaded)}/${String(totalModels)})...`,
+      );
+      await modelLoadHandle.promise;
+      inModelAwaitStage = false;
+      this.startup.untrackQueue(modelLoadHandle);
+      modelLoadHandle = null;
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      this.worldRenderer.rebuildModels();
+      this.entities3d.rebuildModels();
+      this.syncCamera(0);
+      this.entities3d.sync(this.sim, this.camera, [], 0, 0);
+      this.startup.setProgress(0.82, "ASSEMBLING HEIST", "Placing vehicles, targets & tools...");
+      await yielder.yieldFrame();
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      // Stage 3 (82% -> 100%): Restore render mute -> sync presentation -> 2-pass wide-FOV shader warmup
+      this.startup.restoreRenderMute();
+      this.startup.setProgress(0.88, "COMPILING SHADERS", "Pre-warming compound shaders...");
+      this.syncPresentation(0, []);
+
+      this.runShaderWarmup();
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      this.titleOrbitPhase = 0;
+      this.visualPhase = 0;
+      this.syncPresentation(0, []);
+
+      this.startup.setProgress(1, "READY", "Compound ready for heist planning");
+      await yielder.yieldFrame();
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      this.finishLoading();
+    } catch {
+      this.startup.untrackQueue(modelLoadHandle);
+      this.startup.restoreRenderMute();
+      if (!this.startup.isCancelled()) {
+        this.worldRenderer.prepareMissionEnvironment(this.sim);
+        this.worldRenderer.flushAllChunks(this.sim);
+        this.worldRenderer.rebuildModels();
+        this.entities3d.rebuildModels();
+        this.finishLoading();
+      }
+    }
   }
 
   private getActiveOverlay(): ActiveOverlay {
@@ -493,18 +743,20 @@ export class TeardownSceneController {
   }
 
   private canAcquirePointerLock(): boolean {
-    return this.sim.mode === "playing" && !this.isPaused && !this.mapOpen && !this.debugPanelPaused;
+    return (
+      !this.startup.isLoading() &&
+      this.sim.mode === "playing" &&
+      !this.isPaused &&
+      !this.mapOpen &&
+      !this.debugPanelPaused
+    );
   }
 
   private getActiveInputMode(): InputMode {
-    if (this.debugInputModeOverride !== null) {
-      return this.debugInputModeOverride;
-    }
-    const activeBinding = this.context.input.getLastActiveBinding?.();
-    if (activeBinding) {
-      return activeBinding.kind === "gamepad" ? "xbox" : "keyboard-mouse";
-    }
-    return this.context.input.getSnapshot().gamepadConnected ? "xbox" : "keyboard-mouse";
+    return resolveLoadingInputMode(this.context.input, this.debugInputModeOverride) ===
+      "keyboard-mouse"
+      ? "keyboard-mouse"
+      : "xbox";
   }
 
   private releasePointerLock(): void {
@@ -592,6 +844,7 @@ export class TeardownSceneController {
       return;
     }
     this.returnedToLauncher = true;
+    this.startup.abort();
     this.releasePointerLock();
     this.context.returnToLauncher();
   }
@@ -951,7 +1204,12 @@ export class TeardownSceneController {
     }
 
     const clampedDt = Number.isFinite(dtSeconds) ? Math.max(0, Math.min(0.1, dtSeconds)) : 0;
-    const pausedOrFrozen = this.isPaused || this.mapOpen || this.frozen || this.debugPanelPaused;
+    const pausedOrFrozen =
+      this.startup.isLoading() ||
+      this.isPaused ||
+      this.mapOpen ||
+      this.frozen ||
+      this.debugPanelPaused;
     const renderDt = pausedOrFrozen ? 0 : clampedDt;
     if (renderDt > 0) {
       this.visualPhase += renderDt;
@@ -987,6 +1245,28 @@ export class TeardownSceneController {
     }
 
     const clampedDt = Number.isFinite(dtSeconds) ? Math.max(0, Math.min(0.1, dtSeconds)) : 0;
+
+    if (
+      this.startup.tickLoading(this.context.input, {
+        debugPaused: this.debugPanelPaused,
+        debugInputModeOverride: this.debugInputModeOverride,
+        onCancel: () => {
+          this.triggerReturnToLauncher();
+        },
+      })
+    ) {
+      this.pendingMouseYaw = 0;
+      this.pendingMousePitch = 0;
+      return;
+    }
+
+    if (this.startup.consumePostLoadGuard()) {
+      this.pendingMouseYaw = 0;
+      this.pendingMousePitch = 0;
+      this.syncPresentation(clampedDt, []);
+      return;
+    }
+
     const inputSnap = this.context.input.getSnapshot();
 
     if (
@@ -1103,6 +1383,7 @@ export class TeardownSceneController {
       return;
     }
     this.hud.resize(width, height);
+    this.startup.resize(width, height);
   }
 
   public getCamera(): CameraDebugState {
@@ -1245,7 +1526,11 @@ export class TeardownSceneController {
         if (open) {
           this.releasePointerLock();
         }
-        this.syncPresentation(0, []);
+        if (this.startup.isLoading()) {
+          this.syncLoadingHints();
+        } else {
+          this.syncPresentation(0, []);
+        }
       },
       controls: [
         {
@@ -1405,6 +1690,7 @@ export class TeardownSceneController {
           } else {
             this.debugInputModeOverride = null;
           }
+          this.syncLoadingHints();
           this.syncHudOnly();
         },
         startMission: startMissionAction,
@@ -1597,11 +1883,14 @@ export class TeardownSceneController {
           runtime: "babylon",
           ...simSummary,
           overlay: this.getActiveOverlay(),
+          loading: this.startup.isLoading(),
+          loadingProgress: this.startup.getProgress(),
+          coldLoadMs: this.startup.progressive ? this.startup.getColdLoadMs() : null,
           isPaused: this.isPaused,
           mapOpen: this.mapOpen,
           frozen: this.frozen,
           debugPanelPaused: this.debugPanelPaused,
-          modelsReady: this.catalog.areModelsReady(),
+          modelsReady: !this.startup.isLoading() && this.catalog.areModelsReady(),
           loadedModels: this.catalog.getLoadedModelCount(),
           totalModels: this.catalog.getTotalModelCount(),
           activeLights: this.worldRenderer.getActiveLightCount(),
@@ -1621,6 +1910,8 @@ export class TeardownSceneController {
     this.debugPanelPaused = false;
     this.isPaused = false;
     this.mapOpen = false;
+
+    this.startup.dispose();
 
     if (typeof this.canvas.removeEventListener === "function") {
       this.canvas.removeEventListener("mousedown", this.handleCanvasMouseDown);

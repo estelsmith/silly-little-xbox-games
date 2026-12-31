@@ -1,7 +1,12 @@
 import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { mountBabylonGame } from "../../shared/babylonHost.ts";
-import type { InputSnapshot } from "../../shared/input.ts";
+import {
+  createBabylonStartupSession,
+  shouldUseProgressiveLoading,
+  type BabylonLoadingTheme,
+} from "../../shared/babylonLoading.ts";
+import { createEmptyActionMap, type InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
 import { GAME_ID, GAME_TITLE, WEAPON_ORDER, type WeaponId } from "./config.ts";
@@ -13,10 +18,28 @@ import { SquirrelWorldRenderer } from "./worldRenderer.ts";
 
 const FIXED_STEP_SECONDS = 1 / 60;
 
+const SQUIRREL_LOADING_THEME: BabylonLoadingTheme = {
+  background: "radial-gradient(ellipse at 50% 22%, #132c47 0%, #0f172a 56%, #090f1c 100%)",
+  cardBackground: "rgba(15, 23, 42, 0.94)",
+  cardBorder: "rgba(251, 191, 36, 0.52)",
+  accentColor: "#fbbf24",
+  barGradient: "linear-gradient(90deg, #d97706, #fbbf24, #fde047)",
+  titleColor: "#ffffff",
+  eyebrowColor: "#38bdf8",
+  subtitleColor: "#fef08a",
+  stageColor: "#f8fafc",
+  detailColor: "#94a3b8",
+  keycapBg: "rgba(251, 191, 36, 0.16)",
+  keycapBorder: "rgba(251, 191, 36, 0.5)",
+  titleShadow: "0 4px 20px rgba(251, 191, 36, 0.35)",
+};
+
 export interface SquirrelWithAGunOptions {
   readonly engineFactory?: (canvas: HTMLCanvasElement) => AbstractEngine;
   readonly modelLoader?: ModelContainerLoader;
   readonly startInMenu?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
 }
 
 function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
@@ -46,12 +69,40 @@ export function mountSquirrelWithAGun(
     clearColor: Color4.FromHexString("#7ec8f8ff"),
     engineFactory: options.engineFactory,
     setup({ scene, canvas, fittedWidth, fittedHeight }) {
+      const useProgressiveLoading = shouldUseProgressiveLoading(scene, options.progressiveLoading);
+
       const sim = new SquirrelSimulation(options.startInMenu ?? true);
       const renderer = new SquirrelWorldRenderer(scene, sim, {
         ...(options.modelLoader ? { modelLoader: options.modelLoader } : {}),
+        deferBuild: useProgressiveLoading,
       });
       const hud = new SquirrelHud(container, sim);
       hud.resize(fittedWidth, fittedHeight);
+
+      let returnedToLauncher = false;
+      // Mount startup session AFTER SquirrelHud so hud.test.ts container.children[0] invariant stays untouched
+      const startup = createBabylonStartupSession({
+        scene,
+        container,
+        camera: renderer.getCamera(),
+        progressiveLoading: useProgressiveLoading,
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+        isContextCancelled: () => returnedToLauncher,
+        postLoadGuardFrames: 2,
+        overlay: {
+          gameId: GAME_ID,
+          eyebrow: "STAGE 1 • COOKOUT CUL-DE-SAC",
+          title: "SQUIRREL WITH A GUN",
+          subtitle: "Recoil Jetpack · Disarm Agents · Steal the Golden Acorns",
+          initialStage: "INITIALIZING",
+          initialDetail: "Preparing sunlit cul-de-sac...",
+          theme: SQUIRREL_LOADING_THEME,
+          initialWidth: fittedWidth,
+          initialHeight: fittedHeight,
+          visibleInitially: true,
+        },
+      });
+
       const sound = new SquirrelSoundPlayer(context.getAudioContext);
 
       // Keep RMB mapped to triggerLeft (LT) for Aim-Down-Sights
@@ -88,6 +139,24 @@ export function mountSquirrelWithAGun(
           intentionalPointerUnlock = true;
           exitPointerLockIfOwned(canvas);
         }
+      };
+
+      const triggerReturnToLauncher = (): void => {
+        if (returnedToLauncher) {
+          return;
+        }
+        returnedToLauncher = true;
+        startup.abort();
+        releasePointerLock();
+        context.returnToLauncher();
+      };
+
+      const syncLoadingHints = (): void => {
+        startup.tickLoading(context.input, {
+          debugPaused: true,
+          debugInputModeOverride,
+          onCancel: triggerReturnToLauncher,
+        });
       };
 
       const playedSoundKeys = new Set<string>();
@@ -341,7 +410,7 @@ export function mountSquirrelWithAGun(
       };
 
       const handleCanvasMouseDown = (event: MouseEvent): void => {
-        if (event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
+        if (event.button !== 0 || startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
           return;
         }
         if (
@@ -356,7 +425,7 @@ export function mountSquirrelWithAGun(
       };
 
       const handleCanvasClick = (): void => {
-        if (sim.mode !== "playing" || debugPanelOpen) {
+        if (startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
           return;
         }
         if (
@@ -397,6 +466,7 @@ export function mountSquirrelWithAGun(
         const locked = isPointerLocked();
         if (wasPointerLocked && !locked) {
           const shouldIgnore =
+            startup.isLoading() ||
             intentionalPointerUnlock ||
             debugPanelOpen ||
             sim.frozen ||
@@ -416,7 +486,13 @@ export function mountSquirrelWithAGun(
       };
 
       const handleMouseMove = (event: MouseEvent): void => {
-        if (sim.mode !== "playing" || sim.frozen || sim.debugPanelPaused || debugPanelOpen) {
+        if (
+          startup.isLoading() ||
+          sim.mode !== "playing" ||
+          sim.frozen ||
+          sim.debugPanelPaused ||
+          debugPanelOpen
+        ) {
           return;
         }
         if (isPointerLocked()) {
@@ -438,13 +514,128 @@ export function mountSquirrelWithAGun(
       }
 
       const syncFrameVisuals = (dtSeconds = 0): void => {
+        if (startup.isLoading()) {
+          syncLoadingHints();
+          return;
+        }
         renderer.update(dtSeconds);
         hud.update(isXboxControlsActive(), isPointerLocked());
       };
 
+      const finishProgressiveLoading = (): void => {
+        startup.finish();
+        hud.update(isXboxControlsActive(), isPointerLocked());
+      };
+
+      const runProgressiveStartup = async (): Promise<void> => {
+        if (!startup.progressive) {
+          return;
+        }
+        try {
+          // Stage 0 (0% -> 8%): yield 1 frame to paint opaque overlay, then kick off Stage-1 10-GLB concurrent fetch
+          startup.setProgress(0.02, "INITIALIZING", "Preparing sunlit cul-de-sac...");
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          const totalInitialModels = renderer.getInitialModelCount();
+          startup.setProgress(
+            0.08,
+            "LOADING MODELS",
+            `Loading 3D assets (0/${String(totalInitialModels)})...`,
+          );
+
+          const modelQueue = renderer.startInitialModelLoad({
+            concurrency: 6,
+            onProgress: (loaded, total) => {
+              if (startup.isCancelled()) {
+                return;
+              }
+              const ratio = total > 0 ? loaded / total : 1;
+              const progress = 0.08 + ratio * (0.62 - 0.08);
+              startup.setProgress(
+                progress,
+                "LOADING MODELS",
+                `Loading 3D assets (${String(loaded)}/${String(total)})...`,
+              );
+            },
+          });
+          startup.trackQueue(modelQueue);
+
+          // Stage 1 (8% -> 62%): await Stage-1 10 GLBs (boss-tank remains Stage-5 lazy)
+          const completed = await modelQueue.promise;
+          startup.untrackQueue(modelQueue);
+          if (!completed || startup.isCancelled()) {
+            return;
+          }
+
+          // Stage 2 (62% -> 84%): build persistent rigs/VFX pools, yield, then build Stage 1 neighborhood & mount models
+          startup.setProgress(0.62, "BUILDING SQUIRREL", "Rigging hero squirrel and VFX pools...");
+          renderer.buildPersistentSystems();
+          startup.setProgress(0.72, "BUILDING NEIGHBORHOOD", "Constructing Cookout Cul-de-Sac...");
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          renderer.buildInitialStageAndPopulateModels();
+          startup.setProgress(0.84, "WARMING SHADERS", "Compiling scene shaders...");
+          await startup.yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          // Stage 3 (84% -> 100%): restore camera/shadows, 2-pass wide-FOV shader warmup, clean frame & reveal
+          startup.restoreRenderMute();
+          renderer.runShaderWarmup(() => startup.isCancelled());
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          startup.setProgress(1, "READY", "Lock and load!");
+          finishProgressiveLoading();
+        } catch {
+          startup.restoreRenderMute();
+          if (startup.isCancelled()) {
+            return;
+          }
+          renderer.buildPersistentSystems();
+          renderer.buildInitialStageAndPopulateModels();
+          renderer.update(0);
+          finishProgressiveLoading();
+        }
+      };
+
       const stepFrame = (dtSeconds: number): void => {
+        if (
+          startup.tickLoading(context.input, {
+            debugPaused: debugPanelOpen || sim.debugPanelPaused,
+            debugInputModeOverride,
+            onCancel: triggerReturnToLauncher,
+          })
+        ) {
+          pendingMouseDx = 0;
+          pendingMouseDy = 0;
+          return;
+        }
+
         const rawSnap = context.input.getSnapshot();
         let snap: InputSnapshot = rawSnap;
+
+        if (startup.consumePostLoadGuard()) {
+          snap = {
+            ...snap,
+            held: {
+              ...snap.held,
+              triggerRight: false,
+              confirm: false,
+              cancel: false,
+              pause: false,
+            },
+            justPressed: createEmptyActionMap(),
+          };
+        }
 
         // If an HTML overlay button transitioned into gameplay while LMB is still held, latch fire until release
         if (prevSimMode !== "playing" && sim.mode === "playing" && rawSnap.held.triggerRight) {
@@ -489,8 +680,7 @@ export function mountSquirrelWithAGun(
           if (exitEvents.length > 0) {
             dispatchEvents(exitEvents);
           }
-          releasePointerLock();
-          context.returnToLauncher();
+          triggerReturnToLauncher();
           return;
         }
 
@@ -715,7 +905,11 @@ export function mountSquirrelWithAGun(
             } else {
               debugInputModeOverride = null;
             }
-            hud.update(isXboxControlsActive(), isPointerLocked());
+            if (startup.isLoading()) {
+              syncLoadingHints();
+            } else {
+              hud.update(isXboxControlsActive(), isPointerLocked());
+            }
           },
           clearToast: () => {
             sim.clearToast();
@@ -727,7 +921,10 @@ export function mountSquirrelWithAGun(
           return {
             runtime: "babylon",
             ...base,
-            modelsReady: renderer.areModelsReady(),
+            loading: startup.isLoading(),
+            loadingProgress: startup.getProgress(),
+            coldLoadMs: startup.progressive ? startup.getColdLoadMs() : null,
+            modelsReady: !startup.isLoading() && renderer.areModelsReady(),
             loadedModels: renderer.getLoadedModelCount(),
             totalModels: renderer.getTotalModelCount(),
             totalGoldenAcorns: sim.goldenAcorns.length,
@@ -746,7 +943,12 @@ export function mountSquirrelWithAGun(
         },
       });
 
-      syncFrameVisuals(0);
+      if (startup.progressive) {
+        syncLoadingHints();
+        void runProgressiveStartup();
+      } else {
+        syncFrameVisuals(0);
+      }
 
       return {
         onUpdate(dtSeconds: number): void {
@@ -754,8 +956,10 @@ export function mountSquirrelWithAGun(
         },
         onResize(width: number, height: number): void {
           hud.resize(width, height);
+          startup.resize(width, height);
         },
         onDispose(): void {
+          startup.dispose();
           sim.debugPanelPaused = false;
           if (
             typeof document !== "undefined" &&

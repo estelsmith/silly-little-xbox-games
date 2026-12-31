@@ -1,6 +1,7 @@
 import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { mountBabylonGame } from "../../shared/babylonHost.ts";
+import { nowPerfMs } from "../../shared/babylonLoading.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
@@ -21,10 +22,7 @@ export function mountPrimalSurvival(
   context: CustomGameContext,
   options: MountPrimalSurvivalOptions = {},
 ): GameRuntimeHandle {
-  const mountStartMs =
-    typeof performance !== "undefined" && typeof performance.now === "function"
-      ? performance.now()
-      : Date.now();
+  const mountStartMs = nowPerfMs();
 
   return mountBabylonGame(container, context, {
     gameId: GAME_ID,

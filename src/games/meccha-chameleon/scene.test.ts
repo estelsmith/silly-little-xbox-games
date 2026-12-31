@@ -420,6 +420,9 @@ describe("mountMecchaChameleon headless NullEngine integration", () => {
 
     expect(debug.getActive()?.gameId).toBe(GAME_ID);
     expect(debug.getState()?.["runtime"]).toBe("babylon");
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(debug.getState()?.["loadingProgress"]).toBe(1);
+    expect(debug.getState()?.["coldLoadMs"]).toBeNull();
     expect(debug.getState()?.["totalModels"]).toBe(MECCHA_MODEL_IDS.length);
 
     handle.dispose();
@@ -940,6 +943,323 @@ describe("mountMecchaChameleon headless NullEngine integration", () => {
     debug.invoke("stepFrame");
     expect(controller.sim.frozen).toBe(true);
     expect(controller.audio.getMusicMode()).toBe("off");
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("runs staged progressive loading (muted render, 10 GLBs before syncStage, 2-pass warmup, idle confetti invariant, post-load guard)", async () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const rawCanvas = doc.createElement("canvas");
+    rawCanvas.clientWidth = 1280;
+    rawCanvas.clientHeight = 720;
+    rawContainer.appendChild(rawCanvas);
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const returnToLauncher = vi.fn();
+
+    const frameResolvers: Array<() => void> = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        frameResolvers.push(resolve);
+      });
+    const flushOneFrame = async (): Promise<void> => {
+      const next = frameResolvers.shift();
+      next?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const observedRenderFovs: number[] = [];
+    const originalRender = scene.render.bind(scene);
+    const renderSpy = vi.spyOn(scene, "render").mockImplementation(() => {
+      observedRenderFovs.push(Number(controller.camera.fov.toFixed(2)));
+      originalRender();
+    });
+
+    const controller = new MecchaSceneController({
+      scene,
+      canvas: rawCanvas as unknown as HTMLCanvasElement,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      modelLoader: createMockModelLoader(),
+      storage: createMemoryStorage(),
+      startInTitle: true,
+      progressiveLoading: true,
+      yieldFrame,
+    });
+
+    const confettiMesh = scene.meshes.find((m) => m.name === "meccha-confetti-base");
+    expect(confettiMesh?.isEnabled()).toBe(false);
+
+    // Synchronously registered debug handle reports loading state, muted camera/shadows, and skipped syncStage
+    expect(debug.getActive()?.gameId).toBe(GAME_ID);
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+    expect(debug.getState()?.["coldLoadMs"]).toBeNull();
+    expect(controller.worldBuilder.getActiveStageId()).toBeNull();
+    expect(controller.camera.layerMask).toBe(0);
+    expect(scene.shadowsEnabled).toBe(false);
+
+    // Loading overlay is mounted and visible; input mode switching updates Xbox/KBM hint live
+    const loadingOverlayEl = rawContainer.findOne((el) => el.dataset["overlay"] === "loading");
+    expect(loadingOverlayEl).not.toBeNull();
+    expect(loadingOverlayEl?.style["display"]).toBe("flex");
+    debug.getActive()?.actions?.["setInputMode"]?.("xbox");
+    expect(loadingOverlayEl?.findOne((el) => el.dataset["xboxGlyph"] === "B")).not.toBeNull();
+    debug.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
+    expect(loadingOverlayEl?.findOne((el) => el.classList.contains("bl-keycap"))).not.toBeNull();
+    controller.resize(1920, 1080);
+
+    // While loading, confirm does NOT start the round
+    inputCtrl.setJustPressed({ confirm: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("title");
+    expect(debug.getState()?.["loading"]).toBe(true);
+
+    // Advance yielded startup frames until loading completes
+    for (let i = 0; i < 12 && debug.getState()?.["loading"] === true; i += 1) {
+      await flushOneFrame();
+    }
+    await vi.waitFor(() => {
+      expect(debug.getState()?.["loading"]).toBe(false);
+    });
+
+    // Verify completion telemetry, restored render flags, 2-pass wide-FOV warmup, and idle confetti invariant
+    expect(debug.getState()?.["loadingProgress"]).toBe(1);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    expect(debug.getState()?.["loadedModels"]).toBe(MECCHA_MODEL_IDS.length);
+    expect(typeof debug.getState()?.["coldLoadMs"]).toBe("number");
+    expect(Number(debug.getState()?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+    expect(controller.worldBuilder.getActiveStageId()).toBe("party-mansion");
+    expect(controller.camera.layerMask).not.toBe(0);
+    expect(scene.shadowsEnabled).toBe(true);
+    expect(observedRenderFovs.filter((fov) => fov === 1.55)).toHaveLength(2);
+    expect(renderSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(confettiMesh?.isEnabled()).toBe(false);
+    expect(loadingOverlayEl?.style["display"]).toBe("none");
+
+    // 2-frame post-load guard suppresses accidental Title confirm on Frames 1 & 2, then allows on Frame 3
+    inputCtrl.setJustPressed({ confirm: true });
+    controller.update(1 / 60);
+    expect(debug.getState()?.["mode"]).toBe("title");
+    controller.update(1 / 60);
+    expect(debug.getState()?.["mode"]).toBe("title");
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("prep");
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("allows cancel/pause to return to launcher while loading (unless debug panel is paused) and cleans up cleanly on mid-load dispose", async () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const rawCanvas = doc.createElement("canvas");
+    rawCanvas.clientWidth = 1280;
+    rawCanvas.clientHeight = 720;
+    rawContainer.appendChild(rawCanvas);
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const returnToLauncher = vi.fn();
+
+    const pendingYield = (): Promise<void> => new Promise<void>(() => {});
+
+    const controller = new MecchaSceneController({
+      scene,
+      canvas: rawCanvas as unknown as HTMLCanvasElement,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      progressiveLoading: true,
+      yieldFrame: pendingYield,
+    });
+
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(scene.shadowsEnabled).toBe(false);
+    expect(controller.camera.layerMask).toBe(0);
+    expect(rawContainer.findOne((el) => el.dataset["overlay"] === "loading")).not.toBeNull();
+
+    // When debug panel is open, cancel/pause must NOT return to launcher
+    debug.getActive()?.onPanelOpenChange?.(true);
+    inputCtrl.setJustPressed({ cancel: true });
+    controller.update(1 / 60);
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Close debug panel, then pause/cancel returns to launcher immediately
+    debug.getActive()?.onPanelOpenChange?.(false);
+    inputCtrl.setJustPressed({ pause: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Mid-load dispose restores muted scene/camera state and removes loading overlay DOM cleanly
+    controller.dispose();
+    await Promise.resolve();
+    expect(debug.getActive()).toBeNull();
+    expect(scene.shadowsEnabled).toBe(true);
+    expect(controller.camera.layerMask).not.toBe(0);
+    expect(rawContainer.findOne((el) => el.dataset["overlay"] === "loading")).toBeNull();
+
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("handles progressiveLoading: true safely on a bare fake container without crashing", async () => {
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const bareContainer = {
+      clientWidth: 1280,
+      clientHeight: 720,
+      style: { cursor: "default" },
+      ownerDocument: {
+        createElement: () => ({
+          dataset: {},
+          style: { width: "", height: "", display: "", touchAction: "", outline: "" },
+          width: 0,
+          height: 0,
+          tabIndex: 0,
+          getContext: () => null,
+          remove: () => {},
+        }),
+      },
+      appendChild: (node: unknown) => node,
+    } as unknown as HTMLElement;
+
+    const handle = mountMecchaChameleon(
+      bareContainer,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        progressiveLoading: true,
+        yieldFrame: () => Promise.resolve(),
+      },
+    );
+
+    await vi.waitFor(() => {
+      expect(debug.getState()?.["loading"]).toBe(false);
+    });
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    expect(typeof debug.getState()?.["coldLoadMs"]).toBe("number");
+
+    handle.dispose();
+    expect(debug.getActive()).toBeNull();
+  });
+
+  it("immediately cancels queued model loads on mid-load cancel before dispose and suppresses HUD actions while loading", async () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const rawCanvas = doc.createElement("canvas");
+    rawCanvas.clientWidth = 1280;
+    rawCanvas.clientHeight = 720;
+    rawContainer.appendChild(rawCanvas);
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const returnToLauncher = vi.fn();
+
+    const frameResolvers: Array<() => void> = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        frameResolvers.push(resolve);
+      });
+
+    const pendingModelResolvers: Array<(c: AssetContainer) => void> = [];
+    const mockLoader = vi.fn(
+      (_source: string | ArrayBufferView, _targetScene: Scene) =>
+        new Promise<AssetContainer>((resolve) => {
+          pendingModelResolvers.push(resolve);
+        }),
+    );
+
+    const controller = new MecchaSceneController({
+      scene,
+      canvas: rawCanvas as unknown as HTMLCanvasElement,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      modelLoader: mockLoader,
+      storage: createMemoryStorage(),
+      startInTitle: true,
+      progressiveLoading: true,
+      yieldFrame,
+    });
+
+    // Advance past Stage 0 yield so Stage 1 begins loading 6 concurrent models (leaving 4 queued)
+    frameResolvers.shift()?.();
+    await vi.waitFor(() => {
+      expect(mockLoader).toHaveBeenCalledTimes(6);
+    });
+    expect(debug.getState()?.["loading"]).toBe(true);
+
+    // HUD callbacks MUST be suppressed while loading
+    rawContainer.findOne((el) => el.dataset["roleOption"] === "seeker")?.dispatch("click");
+    rawContainer.findOne((el) => el.dataset["stageOption"] === "barn-studio")?.dispatch("click");
+    rawContainer.findOne((el) => el.dataset["titleAction"] === "start")?.dispatch("click");
+    rawContainer.findOne((el) => el.dataset["titleAction"] === "launcher")?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("title");
+    expect(debug.getState()?.["role"]).toBe("hider");
+    expect(debug.getState()?.["stageId"]).toBe("party-mansion");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Mid-load cancel immediately aborts queued model loads BEFORE dispose()
+    inputCtrl.setJustPressed({ cancel: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Resolve all 6 in-flight loads without disposing: the 4 remaining queued models must NOT start
+    while (pendingModelResolvers.length > 0) {
+      const resolve = pendingModelResolvers.shift();
+      resolve?.({
+        materials: [],
+        meshes: [],
+        dispose: vi.fn(),
+      } as unknown as AssetContainer);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockLoader).toHaveBeenCalledTimes(6);
+    expect(controller.catalog.areModelsReady()).toBe(false);
+    expect(controller.worldBuilder.getActiveStageId()).toBeNull();
 
     controller.dispose();
     scene.dispose();

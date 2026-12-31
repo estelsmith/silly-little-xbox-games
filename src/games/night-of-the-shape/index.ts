@@ -1,6 +1,11 @@
 import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { mountBabylonGame } from "../../shared/babylonHost.ts";
+import {
+  createBabylonStartupSession,
+  resolveLoadingInputMode,
+  type BabylonLoadingTheme,
+} from "../../shared/babylonLoading.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
 import {
@@ -20,10 +25,28 @@ import { TownWorldRenderer } from "./worldRenderer.ts";
 
 const FIXED_STEP_SECONDS = 1 / 60;
 
+const SHAPE_LOADING_THEME: BabylonLoadingTheme = {
+  background: "radial-gradient(ellipse at 50% 24%, #1a0d16 0%, #0b101c 56%, #060a12 100%)",
+  cardBackground: "rgba(10, 12, 18, 0.94)",
+  cardBorder: "rgba(185, 28, 28, 0.58)",
+  accentColor: "#ef4444",
+  barGradient: "linear-gradient(90deg, #b91c1c, #ef4444, #f97316)",
+  titleColor: "#f8fafc",
+  eyebrowColor: "#f97316",
+  subtitleColor: "#9aa7bd",
+  stageColor: "#f8fafc",
+  detailColor: "#94a3b8",
+  keycapBg: "rgba(239, 68, 68, 0.16)",
+  keycapBorder: "rgba(239, 68, 68, 0.5)",
+  titleShadow: "0 4px 24px rgba(239, 68, 68, 0.42)",
+};
+
 export interface NightOfTheShapeOptions {
   readonly engineFactory?: (canvas: HTMLCanvasElement) => AbstractEngine;
   readonly modelLoader?: ModelContainerLoader;
   readonly startInMenu?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
 }
 
 function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
@@ -50,10 +73,32 @@ export function mountNightOfTheShape(
     stencil: false,
     engineFactory: options.engineFactory,
     setup({ scene, canvas, fittedWidth, fittedHeight }) {
+      const startup = createBabylonStartupSession({
+        scene,
+        container,
+        ...(options.progressiveLoading !== undefined
+          ? { progressiveLoading: options.progressiveLoading }
+          : {}),
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+        overlay: {
+          gameId: GAME_ID,
+          eyebrow: "HOLLOWBROOK • OCTOBER 31",
+          title: "NIGHT OF THE SHAPE",
+          subtitle: "Stalk the Shadows · Cut the Power · Never Run",
+          initialStage: "ENTERING HOLLOWBROOK",
+          initialDetail: "Preparing foggy moonlit streets...",
+          theme: SHAPE_LOADING_THEME,
+          initialWidth: fittedWidth,
+          initialHeight: fittedHeight,
+          visibleInitially: true,
+        },
+      });
       const sim = new StalkerSimulation(options.startInMenu ?? true);
       const renderer = new TownWorldRenderer(scene, sim, {
         ...(options.modelLoader ? { modelLoader: options.modelLoader } : {}),
+        deferBuild: startup.progressive,
       });
+      startup.mute(renderer.getCamera());
       const hud = new StalkerHud(container, sim);
       hud.resize(fittedWidth, fittedHeight);
       const sound = new StalkerSoundPlayer(context.getAudioContext);
@@ -68,16 +113,20 @@ export function mountNightOfTheShape(
       let intentionalPointerUnlock = false;
       let suppressSlashForPointerLock = true;
 
-      const isXboxControlsActive = (): boolean => {
-        if (debugInputModeOverride !== null) {
-          return debugInputModeOverride === "xbox";
-        }
-        const activeBinding = context.input.getLastActiveBinding?.();
-        if (activeBinding) {
-          return activeBinding.kind === "gamepad";
-        }
-        return context.input.getSnapshot().gamepadConnected;
+      const isXboxControlsActive = (): boolean =>
+        resolveLoadingInputMode(context.input, debugInputModeOverride) === "xbox";
+
+      const syncLoadingHints = (): void => {
+        startup.tickLoading(context.input, {
+          debugPaused: true,
+          debugInputModeOverride,
+          onCancel: () => {},
+        });
       };
+
+      if (startup.isLoading()) {
+        syncLoadingHints();
+      }
 
       const releasePointerLock = (): void => {
         if (typeof document !== "undefined" && document.pointerLockElement === canvas) {
@@ -194,7 +243,7 @@ export function mountNightOfTheShape(
       };
 
       const handleCanvasMouseDown = (event: MouseEvent): void => {
-        if (event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
+        if (startup.isLoading() || event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
           return;
         }
         if (
@@ -208,7 +257,7 @@ export function mountNightOfTheShape(
       };
 
       const handleCanvasClick = (): void => {
-        if (sim.mode !== "playing" || debugPanelOpen) {
+        if (startup.isLoading() || sim.mode !== "playing" || debugPanelOpen) {
           return;
         }
         if (
@@ -237,6 +286,7 @@ export function mountNightOfTheShape(
         const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
         if (wasPointerLocked && !isLocked) {
           const shouldIgnore =
+            startup.isLoading() ||
             intentionalPointerUnlock ||
             debugPanelOpen ||
             sim.isSimulationFrozen() ||
@@ -254,7 +304,12 @@ export function mountNightOfTheShape(
       };
 
       const handleMouseMove = (event: MouseEvent): void => {
-        if (sim.mode !== "playing" || sim.isSimulationFrozen() || debugPanelOpen) {
+        if (
+          startup.isLoading() ||
+          sim.mode !== "playing" ||
+          sim.isSimulationFrozen() ||
+          debugPanelOpen
+        ) {
           return;
         }
         const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
@@ -277,6 +332,25 @@ export function mountNightOfTheShape(
       }
 
       const stepFrame = (dtSeconds: number): void => {
+        if (startup.isLoading()) {
+          sound.setAtmosphere(false, 0, false);
+          startup.tickLoading(context.input, {
+            debugPaused: debugPanelOpen,
+            debugInputModeOverride,
+            onCancel: () => {
+              releasePointerLock();
+              context.returnToLauncher();
+            },
+          });
+          return;
+        }
+
+        if (startup.consumePostLoadGuard()) {
+          renderer.update(0);
+          hud.update(isXboxControlsActive());
+          return;
+        }
+
         const snap = context.input.getSnapshot();
         sim.update(dtSeconds, snap);
 
@@ -543,6 +617,7 @@ export function mountNightOfTheShape(
             } else {
               debugInputModeOverride = null;
             }
+            syncLoadingHints();
             hud.update(isXboxControlsActive());
           },
           setPose: (x: unknown, z: unknown, yaw: unknown, pitch?: unknown) => {
@@ -696,12 +771,126 @@ export function mountNightOfTheShape(
           nearestDist: Number.isFinite(sim.nearestTargetDist)
             ? Number(sim.nearestTargetDist.toFixed(2))
             : -1,
-          modelsReady: renderer.areModelsReady(),
+          loading: startup.isLoading(),
+          loadingProgress: Number(startup.getProgress().toFixed(3)),
+          modelsReady: !startup.isLoading() && renderer.areModelsReady(),
           loadedModels: renderer.getLoadedModelCount(),
+          totalModels: renderer.getTotalModelCount(),
+          coldLoadMs: startup.progressive ? startup.getColdLoadMs() : null,
         }),
       });
 
+      const finishLoadingReveal = (): void => {
+        startup.finish();
+        hud.update(isXboxControlsActive());
+      };
+
+      const runProgressiveStartup = async (): Promise<void> => {
+        const { yielder } = startup;
+        const modelLoadCancelable = {
+          cancel: (): void => {
+            renderer.cancelModelLoad();
+          },
+        };
+        try {
+          // Stage 0 (0% -> 8%): Yield 1 frame to paint opaque themed loading overlay immediately
+          startup.setProgress(0.02, "ENTERING HOLLOWBROOK", "Preparing foggy moonlit streets...");
+          await yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          // Stage 1 (8% -> 62%): Concurrent 19-GLB fetch (concurrency: 6) with live progress
+          const totalModels = renderer.getTotalModelCount();
+          startup.setProgress(
+            0.08,
+            "SUMMONING MODELS",
+            `Loading 3D props & characters (0/${String(totalModels)})...`,
+          );
+          const modelsPromise = renderer.loadModels({
+            concurrency: 6,
+            onModelLoaded: (loaded, total) => {
+              if (startup.isCancelled()) {
+                return;
+              }
+              const frac = total > 0 ? loaded / total : 1;
+              startup.setProgress(
+                0.08 + frac * 0.54,
+                "SUMMONING MODELS",
+                `Loading 3D props & characters (${String(loaded)}/${String(total)})...`,
+              );
+            },
+          });
+          startup.trackQueue(modelLoadCancelable);
+          let modelsOk: boolean;
+          try {
+            modelsOk = await modelsPromise;
+          } finally {
+            startup.untrackQueue(modelLoadCancelable);
+          }
+          if (!modelsOk || startup.isCancelled()) {
+            return;
+          }
+
+          // Stage 2 (62% -> 84%): Suburban town geometry + fuse boxes -> yield -> active killer + 12 townspeople + compiled models
+          startup.setProgress(
+            0.66,
+            "BUILDING HOLLOWBROOK",
+            "Constructing streets, lawns & fuse boxes...",
+          );
+          renderer.buildEnvironment();
+          await yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          startup.setProgress(
+            0.78,
+            "POPULATING TOWN",
+            "Placing townspeople, houses & autumn props...",
+          );
+          renderer.buildCharacters();
+          renderer.populateCompiledModels();
+          await yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          // Stage 3 (84% -> 100%): Restore render mute -> 2-pass wide-FOV shader warmup -> restore pose & clean render
+          startup.setProgress(
+            0.88,
+            "WARMING SHADERS",
+            "Pre-compiling moonlit fog & streetlamp shaders...",
+          );
+          startup.restoreRenderMute();
+          renderer.runShaderWarmup(() => startup.isCancelled());
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          startup.setProgress(1, "READY", "October 31 · Hollowbrook");
+          await yielder.yieldFrame();
+          if (startup.isCancelled()) {
+            return;
+          }
+
+          finishLoadingReveal();
+        } catch {
+          startup.restoreRenderMute();
+          if (!startup.isCancelled()) {
+            renderer.buildEnvironment();
+            renderer.buildCharacters();
+            renderer.populateCompiledModels();
+            renderer.update(0);
+            finishLoadingReveal();
+          }
+        }
+      };
+
       hud.update(isXboxControlsActive());
+      if (startup.progressive) {
+        void runProgressiveStartup();
+      }
 
       return {
         onUpdate(dtSeconds: number): void {
@@ -709,8 +898,10 @@ export function mountNightOfTheShape(
         },
         onResize(width: number, height: number): void {
           hud.resize(width, height);
+          startup.resize(width, height);
         },
         onDispose(): void {
+          startup.dispose();
           sim.debugPanelPaused = false;
           sim.debugKillCamPlayback = false;
           if (

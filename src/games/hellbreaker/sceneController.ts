@@ -1,6 +1,14 @@
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
+import {
+  createFrameYielder,
+  muteSceneForLoading,
+  nowPerfMs,
+  shouldUseProgressiveLoading,
+  type FrameYielder,
+  type SceneRenderMuteHandle,
+} from "../../shared/babylonLoading.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { StorageLike } from "../../shared/storage.ts";
@@ -104,12 +112,6 @@ const PICKUP_TO_MODEL_ID: Readonly<Record<PickupKind, HellbreakerModelId>> = {
   "demonic-essence": "pickup-essence",
   "life-sigil": "pickup-sigil",
 };
-
-function nowPerfMs(): number {
-  return typeof performance !== "undefined" && typeof performance.now === "function"
-    ? performance.now()
-    : Date.now();
-}
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 type NamedDifficultyPresetId = Exclude<DifficultyPresetId, "custom">;
@@ -298,7 +300,6 @@ export class HellbreakerSceneController {
   public readonly hud: HellbreakerHud;
   public readonly audio: HellbreakerAudio;
 
-  private readonly scene: Scene;
   private readonly canvas: HTMLCanvasElement;
   private readonly container: HTMLElement;
   private readonly context: CustomGameContext;
@@ -309,13 +310,14 @@ export class HellbreakerSceneController {
 
   // Progressive loading, shader warmup & Tier-2 background streaming state
   private readonly mountStartMs: number;
+  private readonly frameYielder: FrameYielder;
+  private renderMuteHandle: SceneRenderMuteHandle | null = null;
   private isLoading = false;
   private loadingState: HellbreakerLoadingState | null = null;
   private coldLoadMs: number | null = null;
   private startupPromise: Promise<void> | null = null;
   private tier2Promise: Promise<void> | null = null;
   private readonly pendingTier2UpgradeIds: HellbreakerModelId[] = [];
-  private pendingYieldCancel: (() => void) | null = null;
 
   // Debug & lifecycle state
   private frozen = false;
@@ -369,12 +371,12 @@ export class HellbreakerSceneController {
   private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
 
   constructor(options: HellbreakerSceneControllerOptions) {
-    this.scene = options.scene;
     this.canvas = options.canvas;
     this.container = options.container;
     this.context = options.context;
     this.storage = options.storage;
     this.mountStartMs = nowPerfMs();
+    this.frameYielder = createFrameYielder();
 
     // Bind RMB to triggerLeft (Shield Saw Block / Parry) and restore on dispose
     this.context.input.setMouseRightAsTriggerLeft?.(true);
@@ -393,7 +395,7 @@ export class HellbreakerSceneController {
     this.records = loadHellbreakerRecords(this.storage);
     const initialSliders = loadDifficultySliders(this.storage);
     const startPlaying = options.startInTitle === false;
-    const useProgressiveStartup = Boolean(options.scene.getEngine().getRenderingCanvas());
+    const useProgressiveStartup = shouldUseProgressiveLoading(options.scene);
 
     this.sim = new HellbreakerSimulation(startPlaying, initialSliders);
     this.worldRenderer = new HellbreakerWorldRenderer(options.scene, this.camera, {
@@ -412,8 +414,7 @@ export class HellbreakerSceneController {
         detailLabel: "Preparing Sentinel Courtyard...",
       };
       // Zero hidden 3D mesh/shadow rendering behind opaque loading overlay during Tier-1 streaming
-      this.camera.layerMask = 0;
-      options.scene.shadowsEnabled = false;
+      this.renderMuteHandle = muteSceneForLoading(options.scene, this.camera);
       this.audio.preloadIfUnlocked();
     } else {
       this.coldLoadMs = 0;
@@ -638,47 +639,13 @@ export class HellbreakerSceneController {
     }
   }
 
-  private cancelPendingYieldFrame(): void {
-    const cancel = this.pendingYieldCancel;
-    this.pendingYieldCancel = null;
-    cancel?.();
-  }
-
-  private yieldNextFrame(): Promise<void> {
-    if (this.disposed || this.scene.isDisposed) {
-      return Promise.resolve();
-    }
-    return new Promise<void>((resolve) => {
-      let settled = false;
-      let rafId = 0;
-      let timeoutId: ReturnType<typeof setTimeout> | null = null;
-      const finish = (): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        if (rafId !== 0 && typeof cancelAnimationFrame === "function") {
-          cancelAnimationFrame(rafId);
-        }
-        if (timeoutId !== null) {
-          clearTimeout(timeoutId);
-        }
-        if (this.pendingYieldCancel === finish) {
-          this.pendingYieldCancel = null;
-        }
-        resolve();
-      };
-      this.pendingYieldCancel = finish;
-      if (typeof requestAnimationFrame === "function") {
-        rafId = requestAnimationFrame(finish);
-      } else {
-        timeoutId = setTimeout(finish, 0);
-      }
-    });
-  }
-
   private isStartupCancelled(scene: Scene): boolean {
     return this.disposed || scene.isDisposed;
+  }
+
+  private restoreRenderMute(): void {
+    this.renderMuteHandle?.restore();
+    this.renderMuteHandle = null;
   }
 
   private setLoadingProgress(progress: number, stageLabel: string, detailLabel: string): void {
@@ -695,8 +662,9 @@ export class HellbreakerSceneController {
   }
 
   private async runProgressiveStartup(scene: Scene): Promise<void> {
-    const yieldFrame = (): Promise<void> => this.yieldNextFrame();
     const isCancelled = (): boolean => this.isStartupCancelled(scene);
+    const yieldFrame = (): Promise<void> =>
+      isCancelled() ? Promise.resolve() : this.frameYielder.yieldFrame();
 
     try {
       // Frame 0: Let browser composite opaque gothic loading overlay immediately (<16 ms)
@@ -811,8 +779,7 @@ export class HellbreakerSceneController {
       // Stage 3 (0.86 -> 0.99): 3-pass multi-light (4/3/2 lights) + skeletal + viewmodel + VFX shader warmup.
       // Run 2 renders on pass1 & pass2 so KHR_parallel_shader_compile finishes linking each light
       // permutation before switching light count, eliminating multi-second early-play shader stalls.
-      this.camera.layerMask = 0x0fffffff;
-      scene.shadowsEnabled = true;
+      this.restoreRenderMute();
 
       const renderWarmupPasses = async (passes: number): Promise<void> => {
         for (let i = 0; i < passes; i += 1) {
@@ -871,8 +838,7 @@ export class HellbreakerSceneController {
       // Stage 4 (Non-blocking): Stream remaining 16 Tier-2 models silently in the background
       this.tier2Promise = this.runBackgroundTier2Streaming(scene);
     } catch {
-      this.camera.layerMask = 0x0fffffff;
-      scene.shadowsEnabled = true;
+      this.restoreRenderMute();
       this.worldRenderer.setShaderWarmupMode("off");
       if (!this.disposed) {
         this.isLoading = false;
@@ -896,7 +862,8 @@ export class HellbreakerSceneController {
     await this.worldRenderer.loadModelsProgressive({
       ids: remaining,
       concurrency: TIER2_BACKGROUND_CONCURRENCY,
-      yieldFrame: () => this.yieldNextFrame(),
+      yieldFrame: () =>
+        this.isStartupCancelled(scene) ? Promise.resolve() : this.frameYielder.yieldFrame(),
       onModelLoaded: (_loaded, _total, id) => {
         if (!this.isStartupCancelled(scene)) {
           this.pendingTier2UpgradeIds.push(id);
@@ -2710,12 +2677,11 @@ export class HellbreakerSceneController {
       return;
     }
     this.disposed = true;
-    this.cancelPendingYieldFrame();
+    this.frameYielder.cancel();
     this.isLoading = false;
     this.loadingState = null;
     this.pendingTier2UpgradeIds.length = 0;
-    this.camera.layerMask = 0x0fffffff;
-    this.scene.shadowsEnabled = true;
+    this.restoreRenderMute();
     this.debugPanelPaused = false;
     this.frozen = false;
     this.worldRenderer.setAnimationsEnabled(true);

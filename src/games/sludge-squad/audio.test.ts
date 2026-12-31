@@ -4,6 +4,7 @@ import {
   computeDistanceMix,
   computeStereoPan,
   computeVehicleTransmission,
+  HUB_BOOT_AUDIO_IDS,
   PRIORITY_AUDIO_IDS,
   SludgeSquadAudio,
 } from "./audio.ts";
@@ -1340,6 +1341,48 @@ describe("SludgeSquadAudio", () => {
       .slice(beforeAfterCooldown)
       .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
     expect(afterCooldownUrls.filter((u) => /molotov-shatter\.mp3/.test(u))).toHaveLength(1);
+
+    audio.dispose();
+  });
+
+  it("clears the Outpost Hub boot gate as soon as HUB_BOOT_AUDIO_IDS decode while remaining combat clips finish in background", async () => {
+    expect(HUB_BOOT_AUDIO_IDS.length).toBeGreaterThanOrEqual(15);
+    expect(HUB_BOOT_AUDIO_IDS.length).toBeLessThanOrEqual(25);
+    expect(new Set(HUB_BOOT_AUDIO_IDS).size).toBe(HUB_BOOT_AUDIO_IDS.length);
+    expect(PRIORITY_AUDIO_IDS.slice(0, HUB_BOOT_AUDIO_IDS.length)).toEqual(HUB_BOOT_AUDIO_IDS);
+
+    const hubSet = new Set(HUB_BOOT_AUDIO_IDS);
+    const fake = createFakeAudioContext("running");
+    const decode = createImmediateMockLoader();
+    let releaseRest: () => void = () => {};
+    const restGate = new Promise<void>((resolve) => {
+      releaseRest = resolve;
+    });
+
+    const audio = new SludgeSquadAudio(() => fake.ctx, {
+      loader: async (url) => {
+        const clipId = /([a-z0-9-]+)\.mp3/.exec(url)?.[1] ?? "";
+        if (!hubSet.has(clipId)) {
+          await restGate;
+        }
+        return decode(url);
+      },
+    });
+
+    audio.beginPreload();
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    // Compact Outpost Hub boot clips are decoded -> loading gate clears immediately
+    expect(audio.isHubBootAudioReady()).toBe(true);
+    expect(audio.isCombatAudioPending()).toBe(false);
+    // Full combat audio bank is still streaming in the background
+    expect(audio.isCombatAudioReady()).toBe(false);
+
+    releaseRest();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(audio.isCombatAudioReady()).toBe(true);
 
     audio.dispose();
   });

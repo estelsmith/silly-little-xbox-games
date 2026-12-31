@@ -1,4 +1,7 @@
+import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { describe, expect, it, vi } from "vitest";
 import { DebugRegistry } from "../../shared/debug.ts";
 import {
@@ -7,6 +10,7 @@ import {
   type InputReader,
   type InputSnapshot,
 } from "../../shared/input.ts";
+import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { GAME_ID } from "./config.ts";
 import { mountSquirrelWithAGun } from "./index.ts";
 
@@ -131,6 +135,9 @@ describe("mountSquirrelWithAGun", () => {
     const initState = debug.getState();
     expect(initState?.["runtime"]).toBe("babylon");
     expect(initState?.["mode"]).toBe("menu");
+    expect(initState?.["loading"]).toBe(false);
+    expect(initState?.["loadingProgress"]).toBe(1);
+    expect(initState?.["coldLoadMs"]).toBeNull();
     expect(initState?.["modelsReady"]).toBe(true);
     expect(initState?.["totalModels"]).toBe(11);
     expect(initState?.["totalGoldenAcorns"]).toBe(6);
@@ -547,6 +554,531 @@ describe("mountSquirrelWithAGun", () => {
     }
     const finalTank = debug.getState()?.["bossTank"] as { state: string };
     expect(finalTank.state).toBe("defeated");
+
+    handle.dispose();
+  });
+
+  it("runs progressive loading lifecycle with overlay mounted after HUD, 10 Stage-1 models, post-load input guard, and coldLoadMs", async () => {
+    class RichClassList {
+      private readonly set = new Set<string>();
+      setFromString(val: string): void {
+        this.set.clear();
+        for (const p of val.split(/\s+/)) {
+          if (p) this.set.add(p);
+        }
+      }
+      toString(): string {
+        return [...this.set].join(" ");
+      }
+      contains(cls: string): boolean {
+        return this.set.has(cls);
+      }
+      toggle(cls: string, force?: boolean): boolean {
+        const next = force ?? !this.set.has(cls);
+        if (next) this.set.add(cls);
+        else this.set.delete(cls);
+        return next;
+      }
+    }
+
+    class RichElement {
+      readonly tagName: string;
+      readonly ownerDocument: RichDocument;
+      readonly classList = new RichClassList();
+      readonly dataset: Record<string, string> = {};
+      readonly style: Record<string, string> = {};
+      readonly children: RichElement[] = [];
+      parentNode: RichElement | null = null;
+      clientWidth = 1280;
+      clientHeight = 720;
+      width = 0;
+      height = 0;
+      tabIndex = 0;
+      type = "";
+      src = "";
+      alt = "";
+      draggable = false;
+      private _text = "";
+
+      constructor(tag: string, doc: RichDocument) {
+        this.tagName = tag.toUpperCase();
+        this.ownerDocument = doc;
+      }
+      get className(): string {
+        return this.classList.toString();
+      }
+      set className(val: string) {
+        this.classList.setFromString(val);
+      }
+      get textContent(): string {
+        if (this.children.length === 0) return this._text;
+        return this._text + this.children.map((c) => c.textContent).join("");
+      }
+      set textContent(val: string) {
+        this._text = val;
+        this.children.length = 0;
+      }
+      appendChild<T extends RichElement>(child: T): T {
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      replaceChildren(...nodes: RichElement[]): void {
+        this.children.length = 0;
+        this._text = "";
+        for (const n of nodes) this.appendChild(n);
+      }
+      setAttribute(name: string, value: string): void {
+        if (name === "class") this.className = value;
+      }
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      getContext(): null {
+        return null;
+      }
+      remove(): void {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      }
+      findByDataset(key: string, value: string): RichElement | undefined {
+        if (this.dataset[key] === value) return this;
+        for (const child of this.children) {
+          const found = child.findByDataset(key, value);
+          if (found) return found;
+        }
+        return undefined;
+      }
+    }
+
+    class RichDocument {
+      readonly head: RichElement;
+      readonly body: RichElement;
+      constructor() {
+        this.head = new RichElement("head", this);
+        this.body = new RichElement("body", this);
+      }
+      createElement(tag: string): RichElement {
+        return new RichElement(tag, this);
+      }
+      createElementNS(_ns: string, tag: string): RichElement {
+        return new RichElement(tag, this);
+      }
+    }
+
+    const doc = new RichDocument();
+    const container = doc.createElement("div");
+    doc.body.appendChild(container);
+
+    const frameQueue: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        frameQueue.push(resolve);
+      });
+    const flushFrame = async (): Promise<void> => {
+      const next = frameQueue.shift();
+      next?.();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
+    const loadedModelSources: string[] = [];
+    const mockLoader: ModelContainerLoader = (source, targetScene) => {
+      if (typeof source === "string") {
+        loadedModelSources.push(source);
+      }
+      const ac = new AssetContainer(targetScene);
+      const box = CreateBox("sq-prog-box", { size: 0.5 }, targetScene);
+      const mat = new StandardMaterial("sq-prog-mat", targetScene);
+      box.material = mat;
+      targetScene.removeMesh(box);
+      targetScene.removeMaterial(mat);
+      ac.meshes.push(box);
+      ac.materials.push(mat);
+      return Promise.resolve(ac);
+    };
+
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
+    const mockInput: InputReader = {
+      getSnapshot: (): InputSnapshot => ({
+        held: createEmptyActionMap(),
+        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: () => false,
+      justPressed: (a) => Boolean(nextJustPressed[a]),
+    };
+
+    let createdEngine: NullEngine | null = null;
+    const handle = mountSquirrelWithAGun(
+      container as unknown as HTMLElement,
+      {
+        input: mockInput,
+        pollInput: () => mockInput.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          createdEngine = new NullEngine();
+          return createdEngine;
+        },
+        modelLoader: mockLoader,
+        startInMenu: true,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    // Synchronously registered debug handle reports loading=true and modelsReady=false
+    expect(debug.getActive()?.gameId).toBe(GAME_ID);
+    const loadingInit = debug.getState();
+    expect(loadingInit?.["loading"]).toBe(true);
+    expect(loadingInit?.["modelsReady"]).toBe(false);
+    expect(loadingInit?.["coldLoadMs"]).toBeNull();
+
+    // BabylonLoadingOverlay mounted AFTER SquirrelHud (canvas, HUD root, overlay)
+    const hudIdx = container.children.findIndex((c) => c.classList.contains("sq-hud-root"));
+    const overlayIdx = container.children.findIndex((c) => c.dataset["overlay"] === "loading");
+    expect(hudIdx).toBeGreaterThanOrEqual(0);
+    expect(overlayIdx).toBeGreaterThan(hudIdx);
+    const overlayEl = container.children[overlayIdx];
+    expect(overlayEl?.style["display"]).toBe("flex");
+
+    // Scene camera & shadows muted while loading
+    const babylonScene = (createdEngine as NullEngine | null)?.scenes[0];
+    expect(babylonScene?.shadowsEnabled).toBe(false);
+    expect(babylonScene?.activeCamera?.layerMask).toBe(0);
+
+    // Switching inputMode while loading updates overlay hint cleanly without throwing
+    debug.getActive()?.actions?.["setInputMode"]?.("xbox");
+    expect(overlayEl?.findByDataset("xboxGlyph", "B")).toBeDefined();
+    debug.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
+
+    // While loading, cancel when debug panel is open must NOT return to launcher
+    debug.getActive()?.onPanelOpenChange?.(true);
+    nextJustPressed = { cancel: true };
+    debug.invoke("stepFrame");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+    debug.getActive()?.onPanelOpenChange?.(false);
+    nextJustPressed = {};
+
+    // Advance all progressive startup stages to completion
+    let guard = 0;
+    while (debug.getState()?.["loading"] === true && guard < 12) {
+      guard += 1;
+      await flushFrame();
+    }
+
+    const readyState = debug.getState();
+    expect(readyState?.["loading"]).toBe(false);
+    expect(readyState?.["loadingProgress"]).toBe(1);
+    expect(readyState?.["modelsReady"]).toBe(true);
+    expect(readyState?.["loadedModels"]).toBe(10);
+    expect(typeof readyState?.["coldLoadMs"]).toBe("number");
+    expect(Number(readyState?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+    expect(loadedModelSources.some((src) => src.includes("boss-tank"))).toBe(false);
+    expect(overlayEl?.style["display"]).toBe("none");
+    expect(babylonScene?.activeCamera?.layerMask).not.toBe(0);
+
+    // Post-load 2-frame input guard suppresses misfired confirm/cancel keys on frames 1 & 2
+    nextJustPressed = { confirm: true, cancel: true };
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("menu");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Frame 3 accepts input normally
+    nextJustPressed = { confirm: true };
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+    nextJustPressed = {};
+
+    handle.dispose();
+    expect(container.children.find((c) => c.dataset["overlay"] === "loading")).toBeUndefined();
+  });
+
+  it("allows cancel/pause to return to launcher while loading and handles mid-load dispose & startup errors safely", async () => {
+    const frameQueue: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        frameQueue.push(resolve);
+      });
+
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
+    const mockInput: InputReader = {
+      getSnapshot: (): InputSnapshot => ({
+        held: createEmptyActionMap(),
+        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: () => false,
+      justPressed: (a) => Boolean(nextJustPressed[a]),
+    };
+
+    let engine1: NullEngine | null = null;
+    const harness1 = createFakeContainer();
+    const handle1 = mountSquirrelWithAGun(
+      harness1.container,
+      {
+        input: mockInput,
+        pollInput: () => mockInput.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          engine1 = new NullEngine();
+          return engine1;
+        },
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    const scene1 = (engine1 as NullEngine | null)?.scenes[0];
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(scene1?.activeCamera?.layerMask).toBe(0);
+    nextJustPressed = { cancel: true };
+    debug.invoke("stepFrame");
+    expect(returnToLauncher).toHaveBeenCalledOnce();
+    nextJustPressed = {};
+
+    // Mid-load cancel/dispose restores camera layerMask cleanly and cancels frame yielder
+    expect(scene1?.activeCamera?.layerMask).not.toBe(0);
+    handle1.dispose();
+    // Flush any remaining callbacks after dispose -> must not throw
+    while (frameQueue.length > 0) {
+      frameQueue.shift()?.();
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(debug.getActive()).toBeNull();
+
+    // Error fallback path: rejecting yieldFrame recovers cleanly and flips loading=false
+    const harness2 = createFakeContainer();
+    const handle2 = mountSquirrelWithAGun(
+      harness2.container,
+      {
+        input: mockInput,
+        pollInput: () => mockInput.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        progressiveLoading: true,
+        yieldFrame: () => Promise.reject(new Error("yield failed")),
+      },
+    );
+
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    handle2.dispose();
+  });
+
+  it("immediately cancels frameYielder and active model queue on mid-load cancel without waiting for dispose", async () => {
+    const frameQueue: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        frameQueue.push(resolve);
+      });
+
+    const startedSources: string[] = [];
+    const pendingModelResolvers: (() => void)[] = [];
+    const deferredLoader: ModelContainerLoader = (source, targetScene) => {
+      if (typeof source === "string") {
+        startedSources.push(source);
+      }
+      return new Promise<AssetContainer>((resolve) => {
+        pendingModelResolvers.push(() => {
+          const ac = new AssetContainer(targetScene);
+          const box = CreateBox("sq-cancel-box", { size: 0.5 }, targetScene);
+          const mat = new StandardMaterial("sq-cancel-mat", targetScene);
+          box.material = mat;
+          targetScene.removeMesh(box);
+          targetScene.removeMaterial(mat);
+          ac.meshes.push(box);
+          ac.materials.push(mat);
+          resolve(ac);
+        });
+      });
+    };
+
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
+    const mockInput: InputReader = {
+      getSnapshot: (): InputSnapshot => ({
+        held: createEmptyActionMap(),
+        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: () => false,
+      justPressed: (a) => Boolean(nextJustPressed[a]),
+    };
+
+    const harness = createFakeContainer();
+    const handle = mountSquirrelWithAGun(
+      harness.container,
+      {
+        input: mockInput,
+        pollInput: () => mockInput.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: deferredLoader,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    // Flush Stage 0 frame yield so Stage 1 model queue begins (concurrency 6 of 10 models)
+    frameQueue.shift()?.();
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+    expect(startedSources).toHaveLength(6);
+
+    // Mid-load cancel must immediately cancel frameYielder & activeModelQueue even if returnToLauncher does not dispose yet
+    nextJustPressed = { cancel: true };
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+    nextJustPressed = {};
+
+    // Resolving in-flight models & flushing any yields must NOT start the remaining 4 queued models or finish startup
+    while (pendingModelResolvers.length > 0) {
+      pendingModelResolvers.shift()?.();
+    }
+    while (frameQueue.length > 0) {
+      frameQueue.shift()?.();
+    }
+    for (let i = 0; i < 12; i += 1) {
+      await Promise.resolve();
+    }
+
+    expect(startedSources).toHaveLength(6);
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+
+    handle.dispose();
+  });
+
+  it("restores renderMuteHandle and camera FOV cleanly if shader warmup throws during progressive startup", async () => {
+    const frameQueue: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        frameQueue.push(resolve);
+      });
+    const flushFrame = async (): Promise<void> => {
+      frameQueue.shift()?.();
+      for (let i = 0; i < 8; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
+    const instantLoader: ModelContainerLoader = (_source, targetScene) => {
+      const ac = new AssetContainer(targetScene);
+      const box = CreateBox("sq-warmup-err-box", { size: 0.5 }, targetScene);
+      const mat = new StandardMaterial("sq-warmup-err-mat", targetScene);
+      box.material = mat;
+      targetScene.removeMesh(box);
+      targetScene.removeMaterial(mat);
+      ac.meshes.push(box);
+      ac.materials.push(mat);
+      return Promise.resolve(ac);
+    };
+
+    const debug = new DebugRegistry();
+    const mockInput: InputReader = {
+      getSnapshot: (): InputSnapshot => ({
+        held: createEmptyActionMap(),
+        justPressed: createEmptyActionMap(),
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: () => false,
+      justPressed: () => false,
+    };
+
+    let createdEngine: NullEngine | null = null;
+    const harness = createFakeContainer();
+    const handle = mountSquirrelWithAGun(
+      harness.container,
+      {
+        input: mockInput,
+        pollInput: () => mockInput.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          createdEngine = new NullEngine();
+          return createdEngine;
+        },
+        modelLoader: instantLoader,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    const babylonScene = (createdEngine as NullEngine | null)?.scenes[0];
+    expect(babylonScene).toBeDefined();
+    let threwDuringWarmup = false;
+    if (babylonScene) {
+      const originalRender = babylonScene.render.bind(babylonScene);
+      vi.spyOn(babylonScene, "render").mockImplementation(() => {
+        if (!threwDuringWarmup && Math.abs((babylonScene.activeCamera?.fov ?? 0) - 1.55) < 0.01) {
+          threwDuringWarmup = true;
+          throw new Error("simulated shader warmup throw");
+        }
+        originalRender();
+      });
+    }
+
+    let guard = 0;
+    while (debug.getState()?.["loading"] === true && guard < 12) {
+      guard += 1;
+      await flushFrame();
+    }
+
+    expect(threwDuringWarmup).toBe(true);
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(babylonScene?.shadowsEnabled).toBe(true);
+    expect(babylonScene?.activeCamera?.layerMask).not.toBe(0);
+    expect(babylonScene?.activeCamera?.fov).not.toBeCloseTo(1.55, 2);
 
     handle.dispose();
   });

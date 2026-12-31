@@ -1,7 +1,10 @@
+import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import type { PointLight } from "@babylonjs/core/Lights/pointLight";
-import type { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
 import { DebugRegistry } from "../../shared/debug.ts";
@@ -19,9 +22,15 @@ import { WorldRenderer } from "./worldRenderer.ts";
 interface FakeDomNode {
   tagName: string;
   className: string;
+  classList: {
+    add(...tokens: string[]): void;
+    remove(...tokens: string[]): void;
+    contains(token: string): boolean;
+  };
   textContent: string;
   type?: string;
   dataset: Record<string, string>;
+  attributes: Record<string, string>;
   style: Record<string, string>;
   children: FakeDomNode[];
   listeners: Map<string, ((e: unknown) => void)[]>;
@@ -30,6 +39,7 @@ interface FakeDomNode {
   tabIndex: number;
   removed: boolean;
   requestPointerLock?: ReturnType<typeof vi.fn>;
+  setAttribute(name: string, value: string): void;
   appendChild(child: FakeDomNode): FakeDomNode;
   replaceChildren(...nodes: FakeDomNode[]): void;
   addEventListener(type: string, cb: (e: unknown) => void): void;
@@ -39,11 +49,24 @@ interface FakeDomNode {
 }
 
 function createFakeDomElement(tagName: string): FakeDomNode {
+  const classes = new Set<string>();
   const node: FakeDomNode = {
     tagName,
     className: "",
+    classList: {
+      add(...tokens: string[]) {
+        for (const t of tokens) classes.add(t);
+      },
+      remove(...tokens: string[]) {
+        for (const t of tokens) classes.delete(t);
+      },
+      contains(token: string) {
+        return classes.has(token);
+      },
+    },
     textContent: "",
     dataset: {},
+    attributes: {},
     style: {},
     children: [],
     listeners: new Map(),
@@ -51,6 +74,9 @@ function createFakeDomElement(tagName: string): FakeDomNode {
     height: 0,
     tabIndex: 0,
     removed: false,
+    setAttribute(name: string, value: string) {
+      this.attributes[name] = value;
+    },
     appendChild(child: FakeDomNode) {
       this.children.push(child);
       return child;
@@ -90,11 +116,34 @@ function createFakeHostContainer(): {
     style: { cursor: "default" },
     ownerDocument: {
       createElement: (tag: string) => createFakeDomElement(tag),
+      createElementNS: (_ns: string, tag: string) => createFakeDomElement(tag),
+      createTextNode: (text: string) => {
+        const textNode = createFakeDomElement("#text");
+        textNode.textContent = text;
+        return textNode;
+      },
     },
     appendChild: (node: FakeDomNode) => rootNode.appendChild(node),
   } as unknown as HTMLElement;
 
   return { container, rootNode };
+}
+
+function createMockGlbAssetContainer(scene: Scene, sourceUrl: string): AssetContainer {
+  const container = new AssetContainer(scene);
+  const root = new TransformNode("__root__", scene);
+  const mesh = MeshBuilder.CreateBox(`mock_${sourceUrl.slice(-12)}`, { size: 0.4 }, scene);
+  mesh.parent = root;
+  const mat = new StandardMaterial(`mockMat_${sourceUrl.slice(-12)}`, scene);
+  mesh.material = mat;
+  scene.removeTransformNode(root);
+  scene.removeMesh(mesh);
+  scene.removeMaterial(mat);
+  container.rootNodes.push(root);
+  container.transformNodes.push(root);
+  container.meshes.push(mesh);
+  container.materials.push(mat);
+  return container;
 }
 
 function findNodesByDataset(root: FakeDomNode, key: string): FakeDomNode[] {
@@ -204,6 +253,10 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(debug.getState()?.["runtime"]).toBe("babylon");
     expect(debug.getState()?.["mode"]).toBe("menu");
     expect(debug.getState()?.["hasSavedGame"]).toBe(false);
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(debug.getState()?.["loadingProgress"]).toBe(1);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    expect(debug.getState()?.["coldLoadMs"]).toBeNull();
 
     // Hovering a different Main Menu button triggers uiSounds.playMove (just like Riff & Reload)
     const menuBtns = findNodesByDataset(rootNode, "menuOption");
@@ -826,5 +879,365 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
       Object.defineProperty(globalThis, "document", { configurable: true, value: origDocument });
       Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow });
     }
+  });
+
+  it("supports staged progressive loading across chunked terrain meshing, Wave-1 GLB streaming, layerMask restoration, and post-load input guard", async () => {
+    const { container, rootNode } = createFakeHostContainer();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const input = createMockInput();
+
+    let capturedEngine: NullEngine | null = null;
+    const yieldResolvers: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        yieldResolvers.push(resolve);
+      });
+
+    const flushYield = async (): Promise<void> => {
+      const next = yieldResolvers.shift();
+      next?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const modelLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) =>
+      Promise.resolve(
+        createMockGlbAssetContainer(targetScene, typeof source === "string" ? source : ""),
+      ),
+    );
+
+    const handle = mountImDigginYourHole(
+      container,
+      {
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          capturedEngine = new NullEngine();
+          return capturedEngine;
+        },
+        seed: 8112026,
+        storage: null,
+        progressiveLoading: true,
+        yieldFrame,
+        modelLoader,
+      },
+    );
+
+    // Synchronous debug registration & muted render state immediately on mount
+    expect(debug.getActive()?.gameId).toBe(GAME_ID);
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+    expect(debug.getState()?.["coldLoadMs"]).toBeNull();
+
+    const activeScene = (capturedEngine as NullEngine | null)?.scenes[0];
+    expect(activeScene).toBeDefined();
+    expect(activeScene?.activeCamera?.layerMask).toBe(0);
+    expect(activeScene?.shadowsEnabled).toBe(false);
+
+    const loadingOverlays = findNodesByDataset(rootNode, "overlay").filter(
+      (n) => n.dataset["overlay"] === "loading",
+    );
+    expect(loadingOverlays).toHaveLength(1);
+    expect(loadingOverlays[0]?.style["display"]).toBe("flex");
+
+    // Switching to gamepad while loading updates cancel hint to Xbox B glyph
+    input.setSnapshot({ gamepadConnected: true });
+    debug.invoke("stepFrame");
+    const xboxGlyphs = findNodesByDataset(rootNode, "xboxGlyph");
+    expect(xboxGlyphs.some((n) => n.dataset["xboxGlyph"] === "B")).toBe(true);
+    input.setSnapshot({ gamepadConnected: false });
+
+    // Advance through all progressive stages (Frame 0 -> Backyard -> Tools -> 7 chunk batches -> Wave-1 -> Warmup -> Ready)
+    let safetySteps = 0;
+    while (debug.getState()?.["loading"] === true && safetySteps < 30) {
+      await flushYield();
+      safetySteps += 1;
+    }
+
+    expect(safetySteps).toBeGreaterThanOrEqual(10);
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(debug.getState()?.["loadingProgress"]).toBe(1);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    // Strictly Wave-1 (10 GLBs) loaded on startup; Wave-2 stays lazy!
+    expect(debug.getState()?.["loadedModels"]).toBe(10);
+    expect(modelLoader).toHaveBeenCalledTimes(10);
+    expect(typeof debug.getState()?.["coldLoadMs"]).toBe("number");
+    expect(Number(debug.getState()?.["coldLoadMs"])).toBeGreaterThanOrEqual(0);
+    expect(loadingOverlays[0]?.style["display"]).toBe("none");
+
+    // CRITICAL: Camera layerMask restored to 0x0fffffff (covers LAYER_UNDERGROUND | LAYER_SURFACE)
+    expect(activeScene?.activeCamera?.layerMask).toBe(0x0fffffff);
+    expect(activeScene?.shadowsEnabled).toBe(true);
+
+    // Post-load 2-frame input guard suppresses confirm misfire on Frames 1 & 2, then accepts confirm on Frame 3
+    input.setSnapshot({ justPressed: { confirm: true } });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("menu");
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("menu");
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Wave-2 lazy loading still triggers after entering gameplay
+    await vi.waitFor(() => {
+      expect(Number(debug.getState()?.["loadedModels"] ?? 0)).toBeGreaterThan(10);
+    });
+
+    handle.dispose();
+    expect(loadingOverlays[0]?.removed).toBe(true);
+    expect(debug.getActive()).toBeNull();
+  });
+
+  it("allows cancel/pause return-to-launcher while loading, cancels frameYielder & Wave-1 queue immediately, and disposes cleanly", async () => {
+    const { container, rootNode } = createFakeHostContainer();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const input = createMockInput();
+    let activeBinding:
+      { readonly kind: "keyboard-mouse" } | { readonly kind: "gamepad"; readonly index: number } = {
+      kind: "keyboard-mouse",
+    };
+    input.reader.getLastActiveBinding = () => activeBinding;
+
+    let capturedEngine: NullEngine | null = null;
+    const yieldResolvers: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        yieldResolvers.push(resolve);
+      });
+
+    const pendingModelResolvers: (() => void)[] = [];
+    const modelLoader = vi.fn(
+      (source: string | ArrayBufferView, targetScene: Scene) =>
+        new Promise<AssetContainer>((resolve) => {
+          pendingModelResolvers.push(() => {
+            resolve(
+              createMockGlbAssetContainer(targetScene, typeof source === "string" ? source : ""),
+            );
+          });
+        }),
+    );
+
+    const handle = mountImDigginYourHole(
+      container,
+      {
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          capturedEngine = new NullEngine();
+          return capturedEngine;
+        },
+        seed: 8112026,
+        storage: null,
+        progressiveLoading: true,
+        yieldFrame,
+        modelLoader,
+      },
+    );
+
+    const activeScene = (capturedEngine as NullEngine | null)?.scenes[0];
+    const camera = activeScene?.activeCamera;
+    expect(camera?.layerMask).toBe(0);
+
+    // When a gamepad is connected but lastActiveBinding is keyboard-mouse, loading overlay shows KBM Esc (not Xbox B)
+    input.setSnapshot({ gamepadConnected: true });
+    debug.invoke("stepFrame");
+    expect(findNodesByDataset(rootNode, "xboxGlyph")).toHaveLength(0);
+    activeBinding = { kind: "gamepad", index: 0 };
+    debug.invoke("stepFrame");
+    expect(
+      findNodesByDataset(rootNode, "xboxGlyph").some((n) => n.dataset["xboxGlyph"] === "B"),
+    ).toBe(true);
+    input.setSnapshot({ gamepadConnected: false });
+
+    // Advance Frame 0 so Wave-1 concurrent queue (concurrency = 6 of 10 models) starts in parallel
+    yieldResolvers.shift()?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(modelLoader).toHaveBeenCalledTimes(6);
+    const progressBeforeCancel = Number(debug.getState()?.["loadingProgress"] ?? 0);
+
+    // Pressing pause while debug panel is open does NOT trigger returnToLauncher
+    debug.getActive()?.onPanelOpenChange?.(true);
+    input.setSnapshot({ justPressed: { pause: true } });
+    debug.invoke("stepFrame");
+    expect(returnToLauncher).toHaveBeenCalledTimes(0);
+    debug.getActive()?.onPanelOpenChange?.(false);
+
+    // Pressing cancel while loading triggers returnToLauncher once and immediately cancels frameYielder & Wave-1 queue
+    input.setSnapshot({ justPressed: { cancel: true } });
+    debug.invoke("stepFrame");
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Repeat cancel while still mounted does not double-fire returnToLauncher
+    debug.invoke("stepFrame");
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Even before dispose(), settling the 6 in-flight GLBs & stale yield resolvers must NOT pull queued models 7..10 or finish startup
+    for (const resolveModel of pendingModelResolvers) {
+      resolveModel();
+    }
+    for (const r of yieldResolvers) {
+      r();
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(modelLoader).toHaveBeenCalledTimes(6);
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(debug.getState()?.["loadingProgress"]).toBe(progressBeforeCancel);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+
+    // Disposing mid-load restores camera layerMask and removes loading overlay
+    const loadingOverlay = findNodesByDataset(rootNode, "overlay").find(
+      (n) => n.dataset["overlay"] === "loading",
+    );
+    expect(loadingOverlay).toBeDefined();
+
+    handle.dispose();
+    expect(camera?.layerMask).toBe(0x0fffffff);
+    expect(loadingOverlay?.removed).toBe(true);
+    expect(debug.getActive()).toBeNull();
+  });
+
+  it("always restores camera FOV & pose if shader warmup throws and restores renderMuteHandle unconditionally in startup catch", async () => {
+    // 1. Direct WorldRenderer.runShaderWarmup() restores FOV/position/rotation in finally even when scene.render() throws
+    const directEngine = new NullEngine();
+    const directScene = new Scene(directEngine);
+    const directSim = new DigSimulation(8112026, null, false);
+    const directRenderer = new WorldRenderer(directScene, directSim);
+    const origFov = directRenderer.camera.fov;
+    const origPos = directRenderer.camera.position.clone();
+    const origRot = directRenderer.camera.rotation.clone();
+
+    vi.spyOn(directScene, "render").mockImplementation(() => {
+      throw new Error("shader compile failure");
+    });
+
+    expect(() => {
+      directRenderer.runShaderWarmup();
+    }).toThrow("shader compile failure");
+    expect(directRenderer.camera.fov).toBe(origFov);
+    expect(directRenderer.camera.position.equals(origPos)).toBe(true);
+    expect(directRenderer.camera.rotation.equals(origRot)).toBe(true);
+
+    directRenderer.dispose();
+    directScene.dispose();
+    directEngine.dispose();
+
+    // 2. Full progressive startup recovering from a throwing warmup pass never leaves camera.fov stuck at 1.55
+    const { container } = createFakeHostContainer();
+    const debug = new DebugRegistry();
+    const input = createMockInput();
+    let warmupEngine: NullEngine | null = null;
+    let renderCalls = 0;
+
+    const handle = mountImDigginYourHole(
+      container,
+      {
+        input: input.reader,
+        pollInput: () => input.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          warmupEngine = new NullEngine();
+          return warmupEngine;
+        },
+        seed: 8112026,
+        storage: null,
+        progressiveLoading: true,
+        yieldFrame: () => Promise.resolve(),
+      },
+    );
+
+    const warmupScene = (warmupEngine as NullEngine | null)?.scenes[0];
+    expect(warmupScene).toBeDefined();
+    if (warmupScene) {
+      const origRender = warmupScene.render.bind(warmupScene);
+      vi.spyOn(warmupScene, "render").mockImplementation((...args) => {
+        renderCalls += 1;
+        if (renderCalls === 1) {
+          throw new Error("warmup draw failure");
+        }
+        origRender(...args);
+      });
+    }
+
+    await vi.waitFor(() => {
+      expect(debug.getState()?.["loading"]).toBe(false);
+    });
+    expect(renderCalls).toBeGreaterThanOrEqual(1);
+    expect(warmupScene?.activeCamera?.fov).toBeCloseTo(1.05, 4);
+    expect(warmupScene?.activeCamera?.layerMask).toBe(0x0fffffff);
+    expect(warmupScene?.shadowsEnabled).toBe(true);
+    handle.dispose();
+
+    // 3. Startup catch block restores renderMuteHandle unconditionally even when isStartupCancelled() is already true
+    const { container: catchContainer } = createFakeHostContainer();
+    const catchDebug = new DebugRegistry();
+    const catchInput = createMockInput();
+    const catchRef: { engine: NullEngine | null; scene: Scene | null } = {
+      engine: null,
+      scene: null,
+    };
+
+    const catchHandle = mountImDigginYourHole(
+      catchContainer,
+      {
+        input: catchInput.reader,
+        pollInput: () => catchInput.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug: catchDebug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          catchRef.engine = new NullEngine();
+          return catchRef.engine;
+        },
+        seed: 8112026,
+        storage: null,
+        progressiveLoading: true,
+        yieldFrame: () => {
+          catchRef.scene = catchRef.engine?.scenes[0] ?? null;
+          // Mark scene disposed right before rejecting so isStartupCancelled() is true inside catch
+          if (catchRef.scene) {
+            Object.defineProperty(catchRef.scene, "isDisposed", {
+              configurable: true,
+              value: true,
+            });
+          }
+          return Promise.reject(new Error("yield aborted"));
+        },
+      },
+    );
+
+    await vi.waitFor(() => {
+      expect(catchRef.scene?.activeCamera?.layerMask).toBe(0x0fffffff);
+    });
+    expect(catchRef.scene?.shadowsEnabled).toBe(true);
+    expect(catchDebug.getState()?.["loading"]).toBe(true);
+    if (catchRef.scene) {
+      Object.defineProperty(catchRef.scene, "isDisposed", {
+        configurable: true,
+        value: false,
+      });
+    }
+    catchHandle.dispose();
   });
 });

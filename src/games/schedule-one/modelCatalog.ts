@@ -1,5 +1,6 @@
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { Scene } from "@babylonjs/core/scene";
+import { runConcurrentQueue, type ConcurrentQueueHandle } from "../../shared/babylonLoading.ts";
 import {
   createManagedModelAsset,
   type CompiledModelAsset,
@@ -81,8 +82,20 @@ function normalizeMaterialForScene(material: Material): void {
   }
 }
 
+export interface ScheduleOneModelLoadOptions {
+  readonly concurrency?: number;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly onModelLoaded?: (
+    loaded: number,
+    total: number,
+    id: ScheduleOneModelId,
+    ok: boolean,
+  ) => void;
+}
+
 export interface ScheduleOneModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
+  readonly autoLoad?: boolean;
   readonly onAllLoaded?: () => void;
 }
 
@@ -91,6 +104,8 @@ export class ScheduleOneModelCatalog {
   private readonly loadedIds = new Set<ScheduleOneModelId>();
   private readonly onAllLoaded: (() => void) | undefined;
   private readonly headlessNoLoader: boolean;
+  private activeQueue: ConcurrentQueueHandle<ScheduleOneModelId> | null = null;
+  private loadPromise: Promise<boolean> | null = null;
   private disposed = false;
   private ready = false;
 
@@ -115,7 +130,9 @@ export class ScheduleOneModelCatalog {
       return;
     }
 
-    void this.loadAll();
+    if (options.autoLoad !== false) {
+      void this.loadAll();
+    }
   }
 
   get totalCount(): number {
@@ -152,16 +169,32 @@ export class ScheduleOneModelCatalog {
     return inst;
   }
 
-  private async loadAll(): Promise<void> {
-    await Promise.all(
-      SCHEDULE_ONE_MODEL_IDS.map(async (id) => {
+  private isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  public loadAll(options: ScheduleOneModelLoadOptions = {}): Promise<boolean> {
+    if (this.isDisposed()) {
+      return Promise.resolve(false);
+    }
+    if (this.ready) {
+      return Promise.resolve(true);
+    }
+    if (this.loadPromise) {
+      return this.loadPromise;
+    }
+
+    const remaining = SCHEDULE_ONE_MODEL_IDS.filter((id) => !this.loadedIds.has(id));
+    const queue = runConcurrentQueue(
+      remaining,
+      async (id) => {
         const managed = this.assets.get(id);
-        if (!managed) {
-          return;
+        if (!managed || this.isDisposed()) {
+          return false;
         }
         const ok = await managed.ensureLoaded();
-        if (!ok || this.disposed) {
-          return;
+        if (!ok || this.isDisposed()) {
+          return false;
         }
         const container = managed.getContainer();
         if (container) {
@@ -173,14 +206,42 @@ export class ScheduleOneModelCatalog {
           }
         }
         this.loadedIds.add(id);
-      }),
+        return true;
+      },
+      {
+        concurrency: options.concurrency ?? 6,
+        alreadyLoaded: this.loadedIds.size,
+        totalCount: this.assets.size,
+        isInactive: () => this.isDisposed(),
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+        ...(options.onModelLoaded ? { onItemLoaded: options.onModelLoaded } : {}),
+      },
     );
 
-    if (this.disposed) {
-      return;
-    }
-    this.ready = true;
-    this.onAllLoaded?.();
+    this.activeQueue = queue;
+    const promise = queue.promise.then((completed) => {
+      if (this.activeQueue === queue) {
+        this.activeQueue = null;
+      }
+      if (this.loadPromise === promise) {
+        this.loadPromise = null;
+      }
+      if (this.isDisposed() || !completed) {
+        return false;
+      }
+      this.ready = true;
+      this.onAllLoaded?.();
+      return true;
+    });
+
+    this.loadPromise = promise;
+    return promise;
+  }
+
+  cancelLoad(): void {
+    this.activeQueue?.cancel();
+    this.activeQueue = null;
+    this.loadPromise = null;
   }
 
   dispose(): void {
@@ -188,6 +249,7 @@ export class ScheduleOneModelCatalog {
       return;
     }
     this.disposed = true;
+    this.cancelLoad();
     for (const [, managed] of this.assets) {
       managed.dispose();
     }

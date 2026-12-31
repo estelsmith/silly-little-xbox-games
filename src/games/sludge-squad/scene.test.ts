@@ -32,7 +32,7 @@ import {
   VEHICLE_CAB_EYE_OFFSETS,
 } from "./entities3d.ts";
 import { mountSludgeSquad } from "./index.ts";
-import { TOXIC_MODEL_IDS, ToxicModelCatalog } from "./modelCatalog.ts";
+import { TIER1_HUB_MODEL_IDS, TOXIC_MODEL_IDS, ToxicModelCatalog } from "./modelCatalog.ts";
 import {
   createTransparentSubMeshComparator,
   estimateTextureBytes,
@@ -1508,16 +1508,23 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
 
     expect(debug.getState()?.["loading"]).toBe(false);
     expect(debug.getState()?.["loadingProgress"]).toBe(1);
-    expect(debug.getState()?.["modelsReady"]).toBe(true);
-    expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
-    expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
+    expect(debug.getState()?.["tier1Ready"]).toBe(true);
+    expect(Number(debug.getState()?.["loadedModels"] ?? 0)).toBeGreaterThanOrEqual(
+      TIER1_HUB_MODEL_IDS.length,
+    );
     expect(debug.getState()?.["mode"]).toBe("hub");
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
     expect(playingHud?.classList.contains("visible")).toBe(true);
     expect(seenProgress.length).toBeGreaterThanOrEqual(5);
 
-    // Verify new debug actions: startReload, setVehicleSteerAndSpin, fireMuzzleFlash
+    // Drain remaining Tier-2 models via ensureAllModelsLoaded and verify all 65 are staged
     const actions = debug.getActive()?.actions;
+    const allReady = await (actions?.["ensureAllModelsLoaded"]?.() as Promise<boolean>);
+    expect(allReady).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
+
+    // Verify new debug actions: startReload, setVehicleSteerAndSpin, fireMuzzleFlash
     actions?.["startGame"]?.("strike");
 
     actions?.["startReload"]?.();
@@ -5639,5 +5646,458 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(mb(Constants.TEXTUREFORMAT_RGBA, { isCube: true })).toBe(24);
     expect(mb(Constants.TEXTUREFORMAT_RGBA, { generateMipMaps: true })).toBeCloseTo(5.33, 2);
     expect(mb(Constants.TEXTUREFORMAT_RGBA, { type: Constants.TEXTURETYPE_HALF_FLOAT })).toBe(8);
+  });
+
+  it("mutes camera layerMask during Stages 0-4, restores before Stage 5 warmup, in catch fallback, and on mid-load dispose", async () => {
+    const createYieldHarness = () => {
+      const queue: (() => void)[] = [];
+      return {
+        yieldFrame: () => new Promise<void>((resolve) => queue.push(resolve)),
+        step: async () => {
+          queue.shift()?.();
+          await Promise.resolve();
+          await Promise.resolve();
+        },
+        drainAll: async () => {
+          while (queue.length > 0) {
+            queue.shift()?.();
+            await Promise.resolve();
+          }
+        },
+      };
+    };
+
+    // 1. Normal progressive boot: camera.layerMask === 0 during Stages 0-4, restored before Stage 5 warmup
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engineRef: { current: NullEngine | null } = { current: null };
+    const yielder = createYieldHarness();
+
+    let layerMaskAtWarmup = -1;
+    const warmupSpy = vi
+      .spyOn(ToxicWorldRenderer.prototype, "setShaderWarmupActive")
+      .mockImplementation(function (this: ToxicWorldRenderer, active: boolean) {
+        if (active) {
+          layerMaskAtWarmup = engineRef.current?.scenes[0]?.activeCamera?.layerMask ?? -1;
+        }
+      });
+
+    try {
+      const handle = mountSludgeSquad(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => {
+            const engine = new NullEngine();
+            engineRef.current = engine;
+            return engine;
+          },
+          modelLoader: createMockModelLoader().loader,
+          storage: createMemoryStorage(),
+          startInTitle: true,
+          progressiveLoading: true,
+          yieldFrame: yielder.yieldFrame,
+        },
+      );
+
+      const scene = engineRef.current?.scenes[0];
+      expect(scene?.activeCamera?.layerMask).toBe(0);
+      expect(debug.getState()?.["loading"]).toBe(true);
+
+      let guard = 0;
+      while (debug.getState()?.["loading"] === true && guard < 160) {
+        guard += 1;
+        await yielder.step();
+      }
+
+      expect(debug.getState()?.["loading"]).toBe(false);
+      expect(layerMaskAtWarmup).toBe(0x0fffffff);
+      expect(scene?.activeCamera?.layerMask).toBe(0x0fffffff);
+      handle.dispose();
+    } finally {
+      warmupSpy.mockRestore();
+    }
+
+    // 2. Mid-load dispose restores camera layerMask cleanly and leaves zero dangling handles
+    const engineRef2: { current: NullEngine | null } = { current: null };
+    const yielder2 = createYieldHarness();
+    const handle2 = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef2.current = engine;
+          return engine;
+        },
+        modelLoader: createMockModelLoader().loader,
+        storage: createMemoryStorage(),
+        startInTitle: true,
+        progressiveLoading: true,
+        yieldFrame: yielder2.yieldFrame,
+      },
+    );
+
+    const cam2 = engineRef2.current?.scenes[0]?.activeCamera;
+    expect(cam2?.layerMask).toBe(0);
+    await yielder2.step();
+    handle2.dispose();
+    await yielder2.drainAll();
+    expect(cam2?.layerMask).toBe(0x0fffffff);
+  });
+
+  it("streams Tier-1 in parallel with Stage 1 textures, reveals Hub before Tier-2, prioritizes on mission/boss, and drains upgrades within 4ms budget", async () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+
+    const tier1Requested: string[] = [];
+    const tier2PendingResolvers = new Map<string, () => void>();
+    const tier2StartedOrder: string[] = [];
+    const tier1Set = new Set<string>([...TIER1_HUB_MODEL_IDS, "flamethrower"]);
+
+    const gatedLoader: ModelContainerLoader = (source, targetScene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+      const matchedId = /([a-z0-9-]+)\.glb/i.exec(srcStr)?.[1] ?? srcStr;
+      const makeContainer = (): AssetContainer => {
+        const mat = new PBRMaterial(`mat-${matchedId}`, targetScene);
+        const mesh = new Mesh(`mesh-${matchedId}`, targetScene);
+        mesh.material = mat;
+        return {
+          materials: [mat],
+          meshes: [mesh],
+          instantiateModelsToScene: (nameFn: (n: string) => string) => {
+            const rootNode = new TransformNode(nameFn("Root"), targetScene);
+            const childMesh = new Mesh(nameFn("Child"), targetScene);
+            childMesh.parent = rootNode;
+            return {
+              rootNodes: [rootNode],
+              animationGroups: [],
+              dispose: () => {
+                childMesh.dispose();
+                rootNode.dispose();
+              },
+            };
+          },
+          dispose: () => {
+            mesh.dispose();
+            mat.dispose();
+          },
+        } as unknown as AssetContainer;
+      };
+
+      if (tier1Set.has(matchedId)) {
+        tier1Requested.push(matchedId);
+        return Promise.resolve(makeContainer());
+      }
+
+      tier2StartedOrder.push(matchedId);
+      return new Promise<AssetContainer>((resolve) => {
+        tier2PendingResolvers.set(matchedId, () => {
+          resolve(makeContainer());
+        });
+      });
+    };
+
+    const frames: (() => void)[] = [];
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: gatedLoader,
+        storage: createMemoryStorage(),
+        startInTitle: true,
+        progressiveLoading: true,
+        yieldFrame: () => new Promise<void>((resolve) => frames.push(resolve)),
+      },
+    );
+
+    // After Frame 0 yield, Tier-1 fetch starts immediately in parallel with Stage 1 textures
+    frames.shift()?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(tier1Requested.length).toBeGreaterThan(0);
+
+    // Advance until Hub reveals (Tier-2 is still gated/pending!)
+    let guard = 0;
+    while (debug.getState()?.["loading"] === true && guard < 160) {
+      guard += 1;
+      frames.shift()?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(debug.getState()?.["tier1Ready"]).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+    expect(debug.getState()?.["loadedModels"]).toBe(tier1Set.size);
+    expect(tier2StartedOrder.length).toBeGreaterThan(0);
+    expect(tier2StartedOrder.length).toBeLessThanOrEqual(4);
+
+    // Triggering boss phase prioritizes slob-boss ahead of remaining queued Tier-2 models
+    const actions = debug.getActive()?.actions;
+    actions?.["setPhase"]?.("boss");
+
+    // Resolve all currently in-flight Tier-2 items one wave at a time and check slob-boss jumps ahead
+    const initialInFlight = Array.from(tier2PendingResolvers.keys());
+    for (const id of initialInFlight) {
+      const res = tier2PendingResolvers.get(id);
+      tier2PendingResolvers.delete(id);
+      res?.();
+    }
+    for (let i = 0; i < 10; i += 1) {
+      await Promise.resolve();
+    }
+    expect(tier2StartedOrder).toContain("slob-boss");
+
+    // Release all remaining Tier-2 models and verify frame-budgeted upgrade drain + ensureAllModelsLoaded
+    let flushGuard = 0;
+    while (tier2PendingResolvers.size > 0 && flushGuard < 64) {
+      flushGuard += 1;
+      const batch = Array.from(tier2PendingResolvers.entries());
+      tier2PendingResolvers.clear();
+      for (const [, res] of batch) {
+        res();
+      }
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+    }
+
+    // Simulate a slow frame exceeding the 4ms upgrade budget so only a partial batch drains on 1 frame
+    let fakeNow = 1000;
+    const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => {
+      fakeNow += 5;
+      return fakeNow;
+    });
+    try {
+      debug.invoke("stepFrame");
+    } finally {
+      perfSpy.mockRestore();
+    }
+
+    // Final synchronous flush via ensureAllModelsLoaded drains every remaining upgrade cleanly
+    const allLoaded = await (actions?.["ensureAllModelsLoaded"]?.() as Promise<boolean>);
+    expect(allLoaded).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
+
+    handle.dispose();
+  });
+
+  it("cancels frameYielder, Tier-1 model queue, and pending startup stages immediately when returning to launcher mid-load without dispose", async () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const returnToLauncher = vi.fn();
+    const buildWorldSpy = vi.spyOn(ToxicWorldRenderer.prototype, "buildWithTextures");
+
+    const startedModelIds: string[] = [];
+    const pendingModelResolvers: (() => void)[] = [];
+    const gatedLoader: ModelContainerLoader = (source, targetScene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+      const matchedId = /([a-z0-9-]+)\.glb/i.exec(srcStr)?.[1] ?? srcStr;
+      startedModelIds.push(matchedId);
+      return new Promise<AssetContainer>((resolve) => {
+        pendingModelResolvers.push(() => {
+          const mat = new PBRMaterial(`cancel-mat-${matchedId}`, targetScene);
+          const mesh = new Mesh(`cancel-mesh-${matchedId}`, targetScene);
+          mesh.material = mat;
+          resolve({
+            materials: [mat],
+            meshes: [mesh],
+            instantiateModelsToScene: (nameFn: (n: string) => string) => {
+              const rootNode = new TransformNode(nameFn("Root"), targetScene);
+              return {
+                rootNodes: [rootNode],
+                animationGroups: [],
+                dispose: () => {
+                  rootNode.dispose();
+                },
+              };
+            },
+            dispose: () => {
+              mesh.dispose();
+              mat.dispose();
+            },
+          } as unknown as AssetContainer);
+        });
+      });
+    };
+
+    const yieldQueue: (() => void)[] = [];
+    try {
+      const handle = mountSludgeSquad(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher,
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          modelLoader: gatedLoader,
+          storage: createMemoryStorage(),
+          startInTitle: true,
+          progressiveLoading: true,
+          yieldFrame: () => new Promise<void>((resolve) => yieldQueue.push(resolve)),
+        },
+      );
+
+      // Step past Frame 0 yield so Tier-1 stream & Stage 1 texture synthesis start
+      yieldQueue.shift()?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      const startedBeforeCancel = startedModelIds.length;
+      expect(startedBeforeCancel).toBeGreaterThan(0);
+      expect(startedBeforeCancel).toBeLessThan(TIER1_HUB_MODEL_IDS.length);
+
+      // Trigger mid-load cancel via B / Esc WITHOUT calling handle.dispose()
+      inputCtrl.setJustPressed({ cancel: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+      expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+      // Resolve all in-flight Tier-1 fetches and any queued yield frames; neither queue nor startup may advance
+      while (pendingModelResolvers.length > 0) {
+        pendingModelResolvers.shift()?.();
+      }
+      while (yieldQueue.length > 0) {
+        yieldQueue.shift()?.();
+      }
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(startedModelIds.length).toBe(startedBeforeCancel);
+      expect(buildWorldSpy).not.toHaveBeenCalled();
+      expect(debug.getState()?.["loading"]).toBe(true);
+      expect(debug.getState()?.["tier1Ready"]).toBe(false);
+
+      const ensured = await (debug
+        .getActive()
+        ?.actions?.["ensureAllModelsLoaded"]?.() as Promise<boolean>);
+      expect(ensured).toBe(false);
+
+      handle.dispose();
+    } finally {
+      buildWorldSpy.mockRestore();
+    }
+  });
+
+  it("formats Tier-1 streaming model labels in Title Case instead of raw kebab-case slugs", async () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const detailEl = rawContainer.findOne((el) => el.dataset["loadingField"] === "detail");
+    const pendingModels = new Map<string, () => void>();
+    const observedDetails: string[] = [];
+
+    const gatedLoader: ModelContainerLoader = (source, targetScene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+      const matchedId = /([a-z0-9-]+)\.glb/i.exec(srcStr)?.[1] ?? srcStr;
+      return new Promise<AssetContainer>((resolve) => {
+        pendingModels.set(matchedId, () => {
+          const mat = new PBRMaterial(`lbl-mat-${matchedId}`, targetScene);
+          const mesh = new Mesh(`lbl-mesh-${matchedId}`, targetScene);
+          mesh.material = mat;
+          resolve({
+            materials: [mat],
+            meshes: [mesh],
+            instantiateModelsToScene: (nameFn: (n: string) => string) => {
+              const rootNode = new TransformNode(nameFn("Root"), targetScene);
+              return {
+                rootNodes: [rootNode],
+                animationGroups: [],
+                dispose: () => {
+                  rootNode.dispose();
+                },
+              };
+            },
+            dispose: () => {
+              mesh.dispose();
+              mat.dispose();
+            },
+          } as unknown as AssetContainer);
+        });
+      });
+    };
+
+    const yieldQueue: (() => void)[] = [];
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: gatedLoader,
+        storage: createMemoryStorage(),
+        startInTitle: true,
+        progressiveLoading: true,
+        yieldFrame: () => new Promise<void>((resolve) => yieldQueue.push(resolve)),
+      },
+    );
+
+    // Advance Stages 0-2 until startup reaches Stage 3 awaiting Tier-1 models
+    for (let i = 0; i < 40; i += 1) {
+      yieldQueue.shift()?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+
+    // Resolve Tier-1 models one by one and record rendered detail strings
+    const targetDetailEl =
+      detailEl ?? rawContainer.findOne((el) => el.dataset["loadingField"] === "detail");
+    expect(targetDetailEl).not.toBeNull();
+    let safety = 0;
+    while (pendingModels.size > 0 && safety < 80) {
+      safety += 1;
+      const nextEntry = pendingModels.entries().next().value;
+      if (!nextEntry) {
+        break;
+      }
+      const [id, resolveModel] = nextEntry;
+      pendingModels.delete(id);
+      resolveModel();
+      await Promise.resolve();
+      await Promise.resolve();
+      if (targetDetailEl) {
+        observedDetails.push(targetDetailEl.textContent);
+      }
+    }
+
+    expect(observedDetails.some((text) => text.includes("Fallen Log"))).toBe(true);
+    expect(observedDetails.some((text) => text.includes("Maverick HMG Turret"))).toBe(true);
+    expect(observedDetails.some((text) => text.includes("NPC Leon"))).toBe(true);
+    expect(observedDetails.some((text) => text.includes("fallen-log"))).toBe(false);
+
+    handle.dispose();
   });
 });

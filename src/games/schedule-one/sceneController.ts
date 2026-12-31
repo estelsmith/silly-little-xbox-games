@@ -1,6 +1,15 @@
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
+import {
+  createBabylonStartupSession,
+  runWideFovShaderWarmup,
+  shouldUseProgressiveLoading,
+  type BabylonLoadingTheme,
+  type BabylonStartupSession,
+  type LoadingInputMode,
+  type WideFovWarmupPose,
+} from "../../shared/babylonLoading.ts";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
@@ -38,7 +47,42 @@ import { ScheduleOneWorldBuilder } from "./worldBuilder.ts";
 const FIXED_STEP_SECONDS = 1 / 60;
 const BASE_CAMERA_FOV = 0.94;
 const SKATE_CAMERA_FOV = 1.04;
+const WARMUP_CAMERA_FOV = 1.55;
+const POST_LOAD_GUARD_FRAMES = 2;
 const TITLE_LOOK_TARGET = new Vector3(-32.0, 2.7, -14.0);
+const WARMUP_POSES: readonly WideFovWarmupPose[] = [
+  {
+    x: 14,
+    y: 15,
+    z: -24,
+    yaw: Math.atan2(-38, 18),
+    pitch: Math.atan2(13, Math.hypot(38, 18)),
+  },
+  {
+    x: -30,
+    y: 6,
+    z: 14,
+    yaw: Math.atan2(-2, -24),
+    pitch: Math.atan2(4.5, Math.hypot(2, 24)),
+  },
+];
+
+const SCHEDULE_ONE_LOADING_THEME: BabylonLoadingTheme = {
+  background: "radial-gradient(ellipse at 50% 24%, #1a1230 0%, #0f141c 56%, #080b12 100%)",
+  cardBackground: "rgba(15, 20, 28, 0.94)",
+  cardBorder: "rgba(74, 222, 128, 0.45)",
+  accentColor: "#4ade80",
+  barGradient: "linear-gradient(90deg, #22c55e, #4ade80, #a855f7)",
+  titleColor: "#ffffff",
+  eyebrowColor: "#4ade80",
+  subtitleColor: "#c084fc",
+  stageColor: "#f8fafc",
+  detailColor: "#94a3b8",
+  keycapBg: "rgba(74, 222, 128, 0.14)",
+  keycapBorder: "rgba(74, 222, 128, 0.45)",
+  titleShadow: "0 4px 24px rgba(168, 85, 247, 0.45)",
+  fontFamily: '"Bahnschrift", "Segoe UI", system-ui, -apple-system, sans-serif',
+};
 
 const VALID_EFFECT_IDS: readonly EffectId[] = [
   "calming",
@@ -190,6 +234,8 @@ export interface ScheduleOneSceneControllerOptions {
   readonly modelLoader?: ModelContainerLoader;
   readonly storage?: StorageLike | null;
   readonly startInMenu?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
 }
 
 export class ScheduleOneSceneController {
@@ -201,8 +247,10 @@ export class ScheduleOneSceneController {
   public readonly audio: ScheduleOneAudio;
   public readonly hud: ScheduleOneHud;
 
+  private readonly scene: Scene;
   private readonly canvas: HTMLCanvasElement;
   private readonly context: CustomGameContext;
+  private readonly startup: BabylonStartupSession;
 
   private debugPanelOpen = false;
   private debugInputModeOverride: InputMode | null = null;
@@ -229,8 +277,13 @@ export class ScheduleOneSceneController {
   private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
 
   constructor(options: ScheduleOneSceneControllerOptions) {
+    this.scene = options.scene;
     this.canvas = options.canvas;
     this.context = options.context;
+    const useProgressiveLoading = shouldUseProgressiveLoading(
+      options.scene,
+      options.progressiveLoading,
+    );
 
     // Bind right mouse button to triggerLeft (Sprint / Skateboard Push) and restore on dispose
     this.context.input.setMouseRightAsTriggerLeft?.(true);
@@ -255,138 +308,196 @@ export class ScheduleOneSceneController {
 
     this.catalog = new ScheduleOneModelCatalog(options.scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      autoLoad: !useProgressiveLoading,
       onAllLoaded: () => {
-        if (this.disposed) {
+        if (this.disposed || this.returnedToLauncher || this.startup.isLoading()) {
           return;
         }
         this.worldBuilder.refreshCompiledModels();
         this.entities3d.refreshCompiledModels();
       },
     });
-    this.worldBuilder = new ScheduleOneWorldBuilder(options.scene, this.catalog);
-    this.entities3d = new ScheduleOneEntities3D(options.scene, this.camera, this.catalog);
+    this.worldBuilder = new ScheduleOneWorldBuilder(options.scene, this.catalog, {
+      deferBuild: useProgressiveLoading,
+    });
+    this.entities3d = new ScheduleOneEntities3D(options.scene, this.camera, this.catalog, {
+      deferBuild: useProgressiveLoading,
+    });
 
     // 3. Wire EVERY HudActions callback cleanly to ScheduleOneSimulation
+    const runHudAction = (action: () => void): void => {
+      if (this.startup.isLoading() || this.disposed || this.returnedToLauncher) {
+        return;
+      }
+      this.audio.unlock();
+      action();
+    };
     const hudActions: HudActions = {
       onActivateTitleOption: (index) => {
-        this.audio.unlock();
-        this.sim.activateTitleOption(index);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.activateTitleOption(index);
+          this.flushPendingAndSync(0);
+        });
       },
       onActivatePauseOption: (index) => {
-        this.audio.unlock();
-        this.sim.activatePauseOption(index);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.activatePauseOption(index);
+          this.flushPendingAndSync(0);
+        });
       },
       onOpenOverlay: (overlay) => {
-        this.audio.unlock();
-        this.sim.openOverlay(overlay);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.openOverlay(overlay);
+          this.flushPendingAndSync(0);
+        });
       },
       onCloseOverlay: () => {
-        this.audio.unlock();
-        this.sim.closeOverlay();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.closeOverlay();
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectHotbarSlot: (slotIndex) => {
-        this.audio.unlock();
-        this.sim.interactLockUntilRelease = true;
-        this.sim.selectHotbarSlot(slotIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.interactLockUntilRelease = true;
+          this.sim.selectHotbarSlot(slotIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectPhoneTab: (tab) => {
-        this.audio.unlock();
-        this.sim.selectPhoneTab(tab);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.selectPhoneTab(tab);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectPhoneThread: (threadIndex) => {
-        this.audio.unlock();
-        this.sim.selectPhoneThread(threadIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.selectPhoneThread(threadIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onExecutePhoneAction: (actionIndex) => {
-        this.audio.unlock();
-        this.sim.executePhoneAction(actionIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.executePhoneAction(actionIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onAdjustCounterOffer: (priceDelta, qtyDelta) => {
-        this.audio.unlock();
-        this.sim.adjustCounterOffer(priceDelta, qtyDelta);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.adjustCounterOffer(priceDelta, qtyDelta);
+          this.flushPendingAndSync(0);
+        });
       },
       onToggleProductListed: (strainIndex) => {
-        this.audio.unlock();
-        this.sim.toggleProductListed(strainIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.toggleProductListed(strainIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onAdjustProductPrice: (delta, strainIndex) => {
-        this.audio.unlock();
-        this.sim.adjustProductPrice(delta, strainIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.adjustProductPrice(delta, strainIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onOrderSupplierSeed: (baseStrainId, quantity) => {
-        this.audio.unlock();
-        this.sim.orderSupplierSeed(baseStrainId, quantity);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.orderSupplierSeed(baseStrainId, quantity);
+          this.flushPendingAndSync(0);
+        });
       },
       onBuyShopItem: (itemIndex) => {
-        this.audio.unlock();
-        this.sim.buyShopItem(itemIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.buyShopItem(itemIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectMixingBud: (budListIndex) => {
-        this.audio.unlock();
-        this.sim.selectMixingBud(budListIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.selectMixingBud(budListIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectMixingIngredient: (ingredientListIndex) => {
-        this.audio.unlock();
-        this.sim.selectMixingIngredient(ingredientListIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.selectMixingIngredient(ingredientListIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectPackagingBud: (budListIndex) => {
-        this.audio.unlock();
-        this.sim.selectPackagingBud(budListIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.selectPackagingBud(budListIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onSelectPackagingMode: (mode) => {
-        this.audio.unlock();
-        this.sim.selectPackagingMode(mode);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.selectPackagingMode(mode);
+          this.flushPendingAndSync(0);
+        });
       },
       onExecuteMix: (budListIndex, ingredientListIndex) => {
-        this.audio.unlock();
-        this.sim.executeMix(budListIndex, ingredientListIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.executeMix(budListIndex, ingredientListIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onExecutePackage: (budListIndex, mode) => {
-        this.audio.unlock();
-        this.sim.executePackage(budListIndex, mode);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.executePackage(budListIndex, mode);
+          this.flushPendingAndSync(0);
+        });
       },
       onExecuteDialogueOption: (optionIndex) => {
-        this.audio.unlock();
-        this.sim.executeDialogueOption(optionIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.executeDialogueOption(optionIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onExecuteAtmAction: (actionIndex) => {
-        this.audio.unlock();
-        this.sim.executeAtmAction(actionIndex);
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.executeAtmAction(actionIndex);
+          this.flushPendingAndSync(0);
+        });
       },
       onDismissDaySummary: () => {
-        this.audio.unlock();
-        this.sim.dismissDaySummary();
-        this.flushPendingAndSync(0);
+        runHudAction(() => {
+          this.sim.dismissDaySummary();
+          this.flushPendingAndSync(0);
+        });
       },
       onRequestPointerLock: () => {
-        this.audio.unlock();
-        this.sim.interactLockUntilRelease = true;
-        this.requestCanvasPointerLock();
+        runHudAction(() => {
+          this.sim.interactLockUntilRelease = true;
+          this.requestCanvasPointerLock();
+        });
       },
     };
     this.hud = new ScheduleOneHud(options.container, hudActions);
     this.hud.resize(options.fittedWidth, options.fittedHeight);
+
+    this.startup = createBabylonStartupSession({
+      scene: options.scene,
+      container: options.container,
+      camera: this.camera,
+      progressiveLoading: useProgressiveLoading,
+      ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
+      isContextCancelled: () => this.disposed || this.returnedToLauncher,
+      postLoadGuardFrames: POST_LOAD_GUARD_FRAMES,
+      overlay: {
+        gameId: GAME_ID,
+        eyebrow: "HYLAND POINT • MOTEL ROOM #1",
+        title: "SCHEDULE I",
+        subtitle: "Grow · Mix Strains · Dodge Curfew Patrols · Build an Empire",
+        initialStage: "INITIALIZING",
+        initialDetail: "Opening Motel Room #1...",
+        theme: SCHEDULE_ONE_LOADING_THEME,
+        initialWidth: options.fittedWidth,
+        initialHeight: options.fittedHeight,
+        visibleInitially: true,
+      },
+    });
+    this.syncLoadingHints();
 
     this.wasPointerLocked = this.isPointerLocked();
 
@@ -416,6 +527,7 @@ export class ScheduleOneSceneController {
 
     this.handleCanvasWheel = (event: WheelEvent): void => {
       if (
+        this.startup.isLoading() ||
         this.sim.getMode() !== "playing" ||
         this.sim.getActiveOverlay() !== "none" ||
         this.debugPanelOpen
@@ -457,7 +569,12 @@ export class ScheduleOneSceneController {
     };
 
     this.handleDocumentMouseMove = (event: MouseEvent): void => {
-      if (!this.isPointerLocked() || this.debugPanelOpen || this.sim.frozen) {
+      if (
+        this.startup.isLoading() ||
+        !this.isPointerLocked() ||
+        this.debugPanelOpen ||
+        this.sim.frozen
+      ) {
         return;
       }
       const dx = event.movementX;
@@ -479,11 +596,147 @@ export class ScheduleOneSceneController {
       document.addEventListener("mousemove", this.handleDocumentMouseMove);
     }
 
-    // 5. Register rich GameDebugHandle
+    // 5. Register rich GameDebugHandle synchronously
     this.context.debug?.register(this.createDebugHandle());
 
-    // 6. Initial synchronous render & HUD sync
+    // 6. Launch progressive startup or perform initial synchronous render & HUD sync
+    if (this.startup.progressive) {
+      void this.runProgressiveStartup();
+    } else {
+      this.flushPendingAndSync(0);
+    }
+  }
+
+  private getLoadingInputModeOverride(): LoadingInputMode | null {
+    if (this.debugInputModeOverride === null) {
+      return null;
+    }
+    return this.debugInputModeOverride === "gamepad" ? "gamepad" : "keyboard-mouse";
+  }
+
+  private syncLoadingHints(): void {
+    this.startup.tickLoading(this.context.input, {
+      debugPaused: true,
+      debugInputModeOverride: this.getLoadingInputModeOverride(),
+      onCancel: () => {
+        this.triggerReturnToLauncher();
+      },
+    });
+  }
+
+  private runShaderWarmup(): void {
+    runWideFovShaderWarmup(this.scene, this.camera, {
+      warmupFov: WARMUP_CAMERA_FOV,
+      poses: WARMUP_POSES,
+      isCancelled: () => this.startup.isCancelled(),
+      onAfterRestore: () => {
+        this.titleOrbitPhase = 0;
+        this.worldBuilder.resetAnimTime();
+        this.flushPendingAndSync(0);
+      },
+    });
+  }
+
+  private finishProgressiveLoading(): void {
+    this.startup.finish();
     this.flushPendingAndSync(0);
+  }
+
+  private async runProgressiveStartup(): Promise<void> {
+    const cancelableCatalog = {
+      cancel: (): void => {
+        this.catalog.cancelLoad();
+      },
+    };
+    this.startup.trackQueue(cancelableCatalog);
+    try {
+      // Stage 0 (0% -> 8%): Paint opaque overlay on Frame 0, then kick off 12-GLB concurrent fetch
+      this.startup.setProgress(0.02, "INITIALIZING", "Opening Motel Room #1...");
+      await this.startup.yielder.yieldFrame();
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      const totalModels = this.catalog.totalCount;
+      let loadedModelsCount = this.catalog.loadedModelCount;
+      let inModelStage = false;
+      const modelsPromise = this.catalog.loadAll({
+        concurrency: 6,
+        onModelLoaded: (loaded, total) => {
+          loadedModelsCount = loaded;
+          if (inModelStage && this.startup.isLoading() && !this.startup.isCancelled()) {
+            const frac = total > 0 ? loaded / total : 1;
+            this.startup.setProgress(
+              0.5 + frac * 0.34,
+              "STREAMING ASSETS",
+              `Loading Hyland Point props (${String(loaded)}/${String(total)})...`,
+            );
+          }
+        },
+      });
+      this.startup.setProgress(0.08, "BUILDING HYLAND POINT", "Laying roads, canal & Motel #1...");
+
+      // Stage 1 (8% -> 50%): Build Hyland Point world, yield, then build entity & viewmodel rigs
+      this.worldBuilder.build();
+      this.startup.setProgress(0.32, "STAGING GROW ROOM", "Setting up pots, stations & locals...");
+      await this.startup.yielder.yieldFrame();
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      this.entities3d.build();
+      inModelStage = true;
+      const initialModelFrac = totalModels > 0 ? loadedModelsCount / totalModels : 1;
+      this.startup.setProgress(
+        0.5 + initialModelFrac * 0.34,
+        "STREAMING ASSETS",
+        `Loading Hyland Point props (${String(loadedModelsCount)}/${String(totalModels)})...`,
+      );
+      await this.startup.yielder.yieldFrame();
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      // Stage 2 (50% -> 84%): Await remaining GLBs and swap in compiled 3D assets
+      await modelsPromise;
+      inModelStage = false;
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      this.startup.setProgress(0.84, "UPGRADING MODELS", "Attaching compiled 3D assets...");
+      this.worldBuilder.refreshCompiledModels();
+      this.entities3d.refreshCompiledModels();
+      await this.startup.yielder.yieldFrame();
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      // Stage 3 (84% -> 100%): Restore render pass, run 2-pass wide-FOV shader warmup & reveal
+      this.startup.setProgress(0.9, "COMPILING SHADERS", "Warming up Hyland Point lighting...");
+      this.startup.restoreRenderMute();
+      this.flushPendingAndSync(0);
+      this.runShaderWarmup();
+
+      this.startup.setProgress(1, "READY", "Welcome to Hyland Point");
+      await this.startup.yielder.yieldFrame();
+      if (this.startup.isCancelled()) {
+        return;
+      }
+
+      this.finishProgressiveLoading();
+    } catch {
+      this.startup.restoreRenderMute();
+      if (!this.startup.isCancelled()) {
+        this.worldBuilder.build();
+        this.entities3d.build();
+        this.worldBuilder.refreshCompiledModels();
+        this.entities3d.refreshCompiledModels();
+        this.finishProgressiveLoading();
+      }
+    } finally {
+      this.startup.untrackQueue(cancelableCatalog);
+    }
   }
 
   private isPointerLocked(): boolean {
@@ -492,6 +745,7 @@ export class ScheduleOneSceneController {
 
   private canAcquirePointerLock(): boolean {
     return (
+      !this.startup.isLoading() &&
       this.sim.getMode() === "playing" &&
       this.sim.getActiveOverlay() === "none" &&
       !this.debugPanelOpen
@@ -559,6 +813,7 @@ export class ScheduleOneSceneController {
       return;
     }
     this.returnedToLauncher = true;
+    this.startup.abort();
     this.releasePointerLock();
     this.context.returnToLauncher();
   }
@@ -780,13 +1035,19 @@ export class ScheduleOneSceneController {
       this.entities3d.resetTransientEffects();
     }
 
-    const musicActive = snap.mode === "playing" && !this.sim.frozen && !this.sim.debugPanelPaused;
+    const musicActive =
+      !this.startup.isLoading() &&
+      snap.mode === "playing" &&
+      !this.sim.frozen &&
+      !this.sim.debugPanelPaused;
     this.audio.setMusicState(musicActive, snap.dayPhase, snap.policeWantedLevel);
 
-    const events = this.sim.consumeEvents();
-    if (events.length > 0) {
-      this.dispatchAudioRumbleAndShake(events);
-      this.entities3d.triggerEvents(events);
+    if (!this.startup.isLoading()) {
+      const events = this.sim.consumeEvents();
+      if (events.length > 0) {
+        this.dispatchAudioRumbleAndShake(events);
+        this.entities3d.triggerEvents(events);
+      }
     }
 
     const renderDt = snap.mode === "paused" || this.sim.frozen ? 0 : dtSeconds;
@@ -798,6 +1059,21 @@ export class ScheduleOneSceneController {
 
   public update(dtSeconds: number): void {
     if (this.disposed) {
+      return;
+    }
+    if (
+      this.startup.tickLoading(this.context.input, {
+        debugPaused: this.debugPanelOpen || this.sim.debugPanelPaused,
+        debugInputModeOverride: this.getLoadingInputModeOverride(),
+        onCancel: () => {
+          this.triggerReturnToLauncher();
+        },
+      })
+    ) {
+      return;
+    }
+    if (this.startup.consumePostLoadGuard()) {
+      this.flushPendingAndSync(0);
       return;
     }
     const inputSnap = this.context.input.getSnapshot();
@@ -821,6 +1097,7 @@ export class ScheduleOneSceneController {
       return;
     }
     this.hud.resize(width, height);
+    this.startup.resize(width, height);
   }
 
   public getCamera(): CameraDebugState {
@@ -1240,6 +1517,7 @@ export class ScheduleOneSceneController {
             this.debugInputModeOverride = null;
           }
           this.syncHudOnly();
+          this.syncLoadingHints();
         },
         setDebugPanelPaused: (paused: unknown) => {
           if (typeof paused === "boolean") {
@@ -1273,9 +1551,12 @@ export class ScheduleOneSceneController {
           runtime: "babylon",
           ...simDebug,
           camera: this.getCamera(),
+          loading: this.startup.isLoading(),
+          loadingProgress: this.startup.getProgress(),
+          coldLoadMs: this.startup.progressive ? this.startup.getColdLoadMs() : null,
           loadedModels: this.catalog.loadedModelCount,
           totalModels: this.catalog.totalCount,
-          modelsReady: this.catalog.isReady(),
+          modelsReady: !this.startup.isLoading() && this.catalog.isReady(),
           activeLights: this.worldBuilder.getActiveLightCount(),
           pointerLocked: this.isPointerLocked(),
           inputMode: this.getActiveInputMode(),
@@ -1290,6 +1571,7 @@ export class ScheduleOneSceneController {
       return;
     }
     this.disposed = true;
+    this.startup.dispose();
     this.sim.debugPanelPaused = false;
     this.debugPanelOpen = false;
 

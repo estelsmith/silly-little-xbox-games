@@ -4,7 +4,7 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Scene } from "@babylonjs/core/scene";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import {
   PATRON_SPAWNS,
@@ -1099,5 +1099,126 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(scene.meshes.length).toBe(0);
     expect(scene.materials.length).toBe(0);
     expect(scene.textures.length).toBe(0);
+  });
+
+  it("supports deferred progressive build stages, chunked fighter spawning, shader warmup, and mid-load disposal", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new BrawlSimulation(true, null);
+
+    const mockLoader: ModelContainerLoader = (_source, targetScene) => {
+      const container = new AssetContainer(targetScene);
+      const mesh = CreateBox("prog-model-mesh", { size: 0.4 }, targetScene);
+      const mat = new StandardMaterial("prog-model-mat", targetScene);
+      mesh.material = mat;
+      container.meshes.push(mesh);
+      container.materials.push(mat);
+      targetScene.removeMesh(mesh);
+      return Promise.resolve(container);
+    };
+
+    const renderer = new BarWorldRenderer(scene, sim, {
+      modelLoader: mockLoader,
+      deferBuild: true,
+    });
+    activeHarnesses.push({ engine, scene, sim, renderer });
+
+    // Before progressive stages run, heavy architecture/fighters/models are deferred and sync() safely no-ops
+    expect(renderer.getStats().fighterCount).toBe(0);
+    expect(renderer.getStats().modelsReady).toBe(false);
+    expect(scene.getMeshByName("main-floor")).toBeNull();
+    expect(() => {
+      renderer.sync(sim.getStateSnapshot(), [], 1 / 60);
+    }).not.toThrow();
+
+    // Start concurrent 19-GLB load in parallel with Stage 1 & Stage 2
+    const modelQueue = renderer.startInitialModelLoad({ concurrency: 6 });
+
+    renderer.initPostProcessAndShadows();
+    renderer.initLightingAndFighterAssets();
+    renderer.initVfxDynamicTextures();
+    renderer.buildInitialLevelEnvironment();
+    expect(scene.getMeshByName("main-floor")).not.toBeNull();
+
+    // Chunked fighter spawn (6 per batch)
+    let spawned = 0;
+    let batches = 0;
+    while (spawned < sim.patrons.length) {
+      spawned = renderer.spawnFightersBatch(spawned, 6);
+      batches += 1;
+    }
+    expect(batches).toBeGreaterThanOrEqual(4);
+    expect(renderer.getStats().fighterCount).toBe(PATRON_SPAWNS.length);
+
+    renderer.finalizeInitialEntities();
+    expect(await modelQueue.promise).toBe(true);
+    renderer.upgradeLoadedModels(false);
+
+    renderer.runStartupShaderWarmup(sim.getStateSnapshot());
+    expect(renderer.getCamera().fov).toBeCloseTo(0.96, 3);
+
+    const stats = renderer.getStats();
+    expect(stats.modelsReady).toBe(true);
+    expect(stats.loadedModels).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    expect(stats.activeLights).toBe(4);
+    expect(scene.getMaterialByName("fighter-contact-shadow-mat")?.isFrozen).toBe(true);
+    expect(scene.getMaterialByName("vfx-decal-mat")?.isFrozen).toBe(true);
+
+    // Mid-load disposal before stages complete leaves zero dangling resources
+    const engine2 = new NullEngine();
+    const scene2 = new Scene(engine2);
+    const sim2 = new BrawlSimulation(true, null);
+    const renderer2 = new BarWorldRenderer(scene2, sim2, { deferBuild: true });
+    expect(() => {
+      renderer2.dispose();
+    }).not.toThrow();
+    expect(scene2.lights.length).toBe(0);
+    expect(scene2.meshes.length).toBe(0);
+    scene2.dispose();
+    engine2.dispose();
+
+    // Fallback completion helper finishes a partially constructed deferred renderer cleanly
+    const engine3 = new NullEngine();
+    const scene3 = new Scene(engine3);
+    const sim3 = new BrawlSimulation(true, null);
+    const renderer3 = new BarWorldRenderer(scene3, sim3, { deferBuild: true });
+    activeHarnesses.push({ engine: engine3, scene: scene3, sim: sim3, renderer: renderer3 });
+    renderer3.ensureFallbackBuildComplete();
+    expect(renderer3.getStats().fighterCount).toBe(PATRON_SPAWNS.length);
+    expect(scene3.getMeshByName("main-floor")).not.toBeNull();
+  });
+
+  it("restores camera FOV and pose in finally if scene.render() throws during runStartupShaderWarmup", () => {
+    const { scene, sim, renderer } = createHarness({ startInMenu: false });
+    const snapshot = sim.getStateSnapshot();
+    renderer.sync(snapshot, [], 0);
+
+    const camera = renderer.getCamera();
+    const beforePos = camera.position.clone();
+    const beforeRot = camera.rotation.clone();
+    const beforeUp = camera.upVector.clone();
+    const beforeFov = camera.fov;
+
+    const renderSpy = vi.spyOn(scene, "render").mockImplementation(() => {
+      throw new Error("simulated WebGL warmup failure");
+    });
+
+    try {
+      expect(() => {
+        renderer.runStartupShaderWarmup(snapshot);
+      }).toThrow("simulated WebGL warmup failure");
+      expect(camera.fov).toBeCloseTo(beforeFov, 5);
+      expect(camera.position.x).toBeCloseTo(beforePos.x, 5);
+      expect(camera.position.y).toBeCloseTo(beforePos.y, 5);
+      expect(camera.position.z).toBeCloseTo(beforePos.z, 5);
+      expect(camera.rotation.x).toBeCloseTo(beforeRot.x, 5);
+      expect(camera.rotation.y).toBeCloseTo(beforeRot.y, 5);
+      expect(camera.rotation.z).toBeCloseTo(beforeRot.z, 5);
+      expect(camera.upVector.x).toBeCloseTo(beforeUp.x, 5);
+      expect(camera.upVector.y).toBeCloseTo(beforeUp.y, 5);
+      expect(camera.upVector.z).toBeCloseTo(beforeUp.z, 5);
+    } finally {
+      renderSpy.mockRestore();
+    }
   });
 });

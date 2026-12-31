@@ -19,6 +19,7 @@ import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Node as BabylonNode } from "@babylonjs/core/node";
 import { Scene } from "@babylonjs/core/scene";
+import { runWideFovShaderWarmup, type WideFovWarmupPose } from "../../shared/babylonLoading.ts";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import {
   CAMERA_THIRD_PERSON_DISTANCE,
@@ -41,7 +42,11 @@ import {
   type KillCamCharacterPose,
   type KillCamFramePose,
 } from "./killCams.ts";
-import { ShapeModelCatalog, type ShapeModelId } from "./modelCatalog.ts";
+import {
+  ShapeModelCatalog,
+  type ShapeModelCatalogLoadOptions,
+  type ShapeModelId,
+} from "./modelCatalog.ts";
 import type { SimEvent, StalkerSimulation, TownspersonEntity } from "./simulation.ts";
 import { clampCameraDistance, clampCameraSegment, isPointInsideEnterableHouse } from "./townMap.ts";
 
@@ -302,6 +307,34 @@ export function computeFpSlashPose(progress: number, out?: MutableFpSlashPose): 
 
 const MAX_STREET_LIGHTS = 4;
 const PARTICLE_POOL_SIZE = 42;
+const WARMUP_CAMERA_FOV = 1.55;
+
+function createWarmupPose(
+  x: number,
+  y: number,
+  z: number,
+  targetX: number,
+  targetY: number,
+  targetZ: number,
+): WideFovWarmupPose {
+  const dx = targetX - x;
+  const dy = targetY - y;
+  const dz = targetZ - z;
+  return {
+    x,
+    y,
+    z,
+    yaw: Math.atan2(dx, dz),
+    pitch: Math.atan2(-dy, Math.hypot(dx, dz)),
+  };
+}
+
+const HOLLOWBROOK_WARMUP_POSES: readonly WideFovWarmupPose[] = [
+  // Pass 1: SW elevated corner looking NE across Hollowbrook
+  createWarmupPose(-26, 14, -28, 4, 1.5, 8),
+  // Pass 2: NE elevated corner looking SW across Hollowbrook
+  createWarmupPose(26, 14, 28, -4, 1.5, -14),
+];
 
 function findNamedChildNode(root: TransformNode, suffix: string): TransformNode | null {
   const nodes = root.getChildTransformNodes(false);
@@ -327,6 +360,11 @@ function findNamedChildNode(root: TransformNode, suffix: string): TransformNode 
     }
   }
   return null;
+}
+
+export interface TownWorldRendererOptions {
+  readonly modelLoader?: ModelContainerLoader;
+  readonly deferBuild?: boolean;
 }
 
 export class TownWorldRenderer {
@@ -381,7 +419,10 @@ export class TownWorldRenderer {
     tipZ: 0,
   };
 
-  private readonly playerRigs: Record<PlayableCharacterId, CharacterRigRefs>;
+  private playerRigs: Record<PlayableCharacterId, CharacterRigRefs> | null = null;
+  private environmentBuilt = false;
+  private charactersBuilt = false;
+  private modelsPopulated = false;
   private lastSlashArcOwner: PlayableCharacterId | null = null;
   private selectGlowRoot: TransformNode;
   private selectGlowOuter: Mesh;
@@ -419,13 +460,10 @@ export class TownWorldRenderer {
   private currentCameraDist = CAMERA_THIRD_PERSON_DISTANCE;
   private disposed = false;
 
-  constructor(
-    scene: Scene,
-    sim: StalkerSimulation,
-    options: { readonly modelLoader?: ModelContainerLoader } = {},
-  ) {
+  constructor(scene: Scene, sim: StalkerSimulation, options: TownWorldRendererOptions = {}) {
     this.scene = scene;
     this.sim = sim;
+    const deferBuild = options.deferBuild === true;
 
     // Atmospheric foggy Halloween moonlight
     scene.skipPointerMovePicking = true;
@@ -542,8 +580,9 @@ export class TownWorldRenderer {
     }
 
     // Build ground, streets, sidewalks, moon, perimeter backdrop & exterior house fuse boxes
-    this.buildGroundAndSky();
-    this.buildFuseBoxes();
+    if (!deferBuild) {
+      this.buildEnvironment();
+    }
 
     // Red stain (Dead by Daylight-style subtle killer ground glow ahead of The Shape)
     this.redStainMat = this.createMaterial("red-stain-mat", new Color3(0, 0, 0), {
@@ -661,11 +700,68 @@ export class TownWorldRenderer {
     this.selectGlowInner.isPickable = false;
     this.selectGlowRoot.setEnabled(false);
 
-    // Create initial fallback player rigs (The Shape, Jason & Ghost) + shared townsperson fallback material
+    // Shared townsperson fallback material (disposed once compiled models attach)
     this.townFallbackMat = this.createFallbackMaterial(
       "town-fallback-mat",
       new Color3(0.55, 0.25, 0.25),
     );
+    if (!deferBuild) {
+      this.buildCharacters();
+    }
+
+    // Load all 19 compiled Blender .glb models asynchronously (deferred when progressive loading is active)
+    this.catalog = new ShapeModelCatalog(scene, {
+      ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      autoLoad: !deferBuild,
+      ...(!deferBuild
+        ? {
+            onAllLoaded: () => {
+              if (!this.disposed) {
+                this.populateCompiledModels();
+              }
+            },
+          }
+        : {}),
+    });
+
+    if (!deferBuild) {
+      if (this.catalog.isReady() && this.catalog.loadedModelCount > 0) {
+        this.populateCompiledModels();
+      }
+      this.update(0);
+    }
+  }
+
+  getCamera(): FreeCamera {
+    return this.camera;
+  }
+
+  getTotalModelCount(): number {
+    return this.catalog.totalCount;
+  }
+
+  loadModels(options?: ShapeModelCatalogLoadOptions): Promise<boolean> {
+    return this.catalog.loadAll(options);
+  }
+
+  cancelModelLoad(): void {
+    this.catalog.cancelLoad();
+  }
+
+  buildEnvironment(): void {
+    if (this.disposed || this.environmentBuilt) {
+      return;
+    }
+    this.environmentBuilt = true;
+    this.buildGroundAndSky();
+    this.buildFuseBoxes();
+  }
+
+  buildCharacters(): void {
+    if (this.disposed || this.charactersBuilt) {
+      return;
+    }
+    this.charactersBuilt = true;
     this.playerRigs = {
       "the-shape": this.createFallbackCharacter(
         "player-shape",
@@ -685,25 +781,26 @@ export class TownWorldRenderer {
     };
     this.playerRigs.jason.root.setEnabled(false);
     this.playerRigs.ghost.root.setEnabled(false);
-    for (const person of sim.townspeople) {
+    for (const person of this.sim.townspeople) {
       this.townVisuals.set(person.id, this.createTownspersonVisual(person));
     }
+  }
 
-    // Load all 19 compiled Blender .glb models asynchronously
-    this.catalog = new ShapeModelCatalog(scene, {
-      ...(options.modelLoader ? { loader: options.modelLoader } : {}),
-      onAllLoaded: () => {
-        if (!this.disposed) {
-          this.populateCompiledModels();
-        }
-      },
-    });
-
-    if (this.catalog.isReady() && this.catalog.loadedModelCount > 0) {
-      this.populateCompiledModels();
+  runShaderWarmup(isCancelled?: () => boolean): void {
+    if (this.disposed || this.scene.isDisposed) {
+      return;
     }
-
     this.update(0);
+    runWideFovShaderWarmup(this.scene, this.camera, {
+      warmupFov: WARMUP_CAMERA_FOV,
+      poses: HOLLOWBROOK_WARMUP_POSES,
+      ...(isCancelled ? { isCancelled } : {}),
+      onAfterRestore: () => {
+        this.animClock = 0;
+        this.update(0);
+      },
+      renderRestoredFrame: true,
+    });
   }
 
   areModelsReady(): boolean {
@@ -924,7 +1021,7 @@ export class TownWorldRenderer {
     // Faded white zebra crosswalk bars framing the 4-way Main St / Elm Lane intersection
     const crosswalkMat = this.createMaterial("crosswalk-mat", new Color3(0.62, 0.63, 0.64), {
       emissive: new Color3(0.04, 0.04, 0.05),
-      maxSimultaneousLights: 4,
+      maxSimultaneousLights: 6,
       freeze: true,
     });
     const cwMats: Matrix[] = [];
@@ -1380,8 +1477,8 @@ export class TownWorldRenderer {
   }
 
   private ensurePlayerRigAttached(characterId: PlayableCharacterId): void {
-    const rig = this.playerRigs[characterId];
-    if (rig.modelInstance) {
+    const rig = this.playerRigs?.[characterId];
+    if (!rig || rig.modelInstance) {
       return;
     }
     const modelId: ShapeModelId =
@@ -1441,16 +1538,18 @@ export class TownWorldRenderer {
 
   private disposeUnusedFallbackResources(): void {
     // Dispose inactive killer fallbacks once their compiled .glb containers are loaded (instantiated on demand)
-    for (const spec of PLAYABLE_CHARACTERS) {
-      const rig = this.playerRigs[spec.id];
-      if (rig.fallbackMesh && this.catalog.isLoaded(spec.modelId)) {
-        rig.fallbackMesh.dispose();
-        rig.fallbackMesh = null;
+    if (this.playerRigs) {
+      for (const spec of PLAYABLE_CHARACTERS) {
+        const rig = this.playerRigs[spec.id];
+        if (rig.fallbackMesh && this.catalog.isLoaded(spec.modelId)) {
+          rig.fallbackMesh.dispose();
+          rig.fallbackMesh = null;
+        }
       }
     }
 
     let anyFallbackAlive = this.fpKnifeFallback !== null;
-    if (!anyFallbackAlive) {
+    if (!anyFallbackAlive && this.playerRigs) {
       for (const spec of PLAYABLE_CHARACTERS) {
         if (this.playerRigs[spec.id].fallbackMesh !== null) {
           anyFallbackAlive = true;
@@ -1474,7 +1573,11 @@ export class TownWorldRenderer {
     }
   }
 
-  private populateCompiledModels(): void {
+  populateCompiledModels(): void {
+    if (this.disposed || this.modelsPopulated || this.catalog.loadedModelCount <= 0) {
+      return;
+    }
+    this.modelsPopulated = true;
     // 1. Instantiate active playable killer rig (and all 3 if already in Character Select); inactive killers instantiate lazily on demand
     if (this.sim.mode === "character-select") {
       for (const spec of PLAYABLE_CHARACTERS) {
@@ -1586,7 +1689,7 @@ export class TownWorldRenderer {
   }
 
   update(dtSec: number): void {
-    if (this.disposed) {
+    if (this.disposed || !this.charactersBuilt || !this.playerRigs) {
       return;
     }
     if (!this.sim.isSimulationFrozen()) {
@@ -1675,8 +1778,8 @@ export class TownWorldRenderer {
   }
 
   private syncSlashArcAttachment(characterId: PlayableCharacterId): void {
-    const rig = this.playerRigs[characterId];
-    if (rig.armRight && this.lastSlashArcOwner !== characterId) {
+    const rig = this.playerRigs?.[characterId];
+    if (rig?.armRight && this.lastSlashArcOwner !== characterId) {
       this.lastSlashArcOwner = characterId;
       this.slashArcMesh.parent = rig.armRight;
       this.slashArcMesh.position.set(-0.025, -0.46, 0.4);
@@ -1695,11 +1798,15 @@ export class TownWorldRenderer {
   }
 
   private updatePlayerVisuals(killCamPose: KillCamFramePose | null): void {
+    const playerRigs = this.playerRigs;
+    if (!playerRigs) {
+      return;
+    }
     const sim = this.sim;
     const selectedId = sim.selectedCharacterId;
     this.ensurePlayerRigAttached(selectedId);
     this.ensureFpWeaponAttached(selectedId);
-    const activeRig = this.playerRigs[selectedId];
+    const activeRig = playerRigs[selectedId];
     this.syncSlashArcAttachment(selectedId);
 
     // Character Select 3D Showcase: The Shape (LEFT), Jason (CENTER), Ghost (RIGHT), facing camera
@@ -1720,7 +1827,7 @@ export class TownWorldRenderer {
       let glowZ = baseZ;
 
       for (const slot of CHARACTER_SELECT_SLOTS) {
-        const rig = this.playerRigs[slot.id];
+        const rig = playerRigs[slot.id];
         rig.root.setEnabled(true);
         this.resetIdleLimbs(rig);
 
@@ -1773,7 +1880,7 @@ export class TownWorldRenderer {
     this.selectGlowRoot.setEnabled(false);
     for (const spec of PLAYABLE_CHARACTERS) {
       if (spec.id !== selectedId) {
-        this.playerRigs[spec.id].root.setEnabled(false);
+        playerRigs[spec.id].root.setEnabled(false);
       }
     }
 
@@ -2249,11 +2356,14 @@ export class TownWorldRenderer {
       return;
     }
     this.disposed = true;
-    for (const spec of PLAYABLE_CHARACTERS) {
-      const rig = this.playerRigs[spec.id];
-      rig.modelInstance?.dispose();
-      rig.fallbackMesh?.dispose();
-      rig.root.dispose();
+    if (this.playerRigs) {
+      for (const spec of PLAYABLE_CHARACTERS) {
+        const rig = this.playerRigs[spec.id];
+        rig.modelInstance?.dispose();
+        rig.fallbackMesh?.dispose();
+        rig.root.dispose();
+      }
+      this.playerRigs = null;
     }
     this.selectGlowOuter.dispose();
     this.selectGlowInner.dispose();

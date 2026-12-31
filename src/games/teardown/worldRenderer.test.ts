@@ -152,4 +152,43 @@ describe("TeardownWorldRenderer", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("meshes initial 36 chunks in batches via flushChunkBatch without triggering redundant sync flush, while keeping mission switches synchronous", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new TeardownModelCatalog(scene);
+    const renderer = new TeardownWorldRenderer(scene, catalog);
+    const sim = new TeardownSimulation("lee-chemicals", true);
+
+    renderer.prepareMissionEnvironment(sim);
+    expect(sim.world.hasDirtyChunks()).toBe(true);
+
+    const batchCounts: number[] = [];
+    while (sim.world.hasDirtyChunks()) {
+      batchCounts.push(renderer.flushChunkBatch(sim, 6));
+    }
+    expect(batchCounts).toEqual([6, 6, 6, 6, 6, 6]);
+    expect(sim.world.hasDirtyChunks()).toBe(false);
+    expect(renderer.flushChunkBatch(sim, 6)).toBe(0);
+
+    // Subsequent sync() must NOT re-trigger flushAllChunks or consumeDirtyChunks
+    const flushAllSpy = vi.spyOn(renderer, "flushAllChunks");
+    const consumeSpy = vi.spyOn(sim.world, "consumeDirtyChunks");
+    renderer.sync(sim, 0.016, 0);
+    expect(flushAllSpy).not.toHaveBeenCalled();
+    expect(consumeSpy).not.toHaveBeenCalled();
+
+    // Switching missions on Title screen still flushes synchronously
+    sim.loadMission("west-point-marina", { startPlaying: false });
+    expect(sim.world.hasDirtyChunks()).toBe(true);
+    renderer.sync(sim, 0.016, 0);
+    expect(flushAllSpy).toHaveBeenCalledTimes(1);
+    expect(sim.world.hasDirtyChunks()).toBe(false);
+
+    renderer.dispose();
+    expect(renderer.flushChunkBatch(sim, 6)).toBe(0);
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

@@ -12,6 +12,8 @@ export interface MountMecchaChameleonOptions {
   readonly modelLoader?: ModelContainerLoader;
   readonly storage?: StorageLike | null;
   readonly startInTitle?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
 }
 
 export function mountMecchaChameleon(
@@ -34,6 +36,10 @@ export function mountMecchaChameleon(
         ...(options.modelLoader ? { modelLoader: options.modelLoader } : {}),
         ...(options.storage !== undefined ? { storage: options.storage } : {}),
         ...(options.startInTitle !== undefined ? { startInTitle: options.startInTitle } : {}),
+        ...(options.progressiveLoading !== undefined
+          ? { progressiveLoading: options.progressiveLoading }
+          : {}),
+        ...(options.yieldFrame ? { yieldFrame: options.yieldFrame } : {}),
       });
 
       return {
