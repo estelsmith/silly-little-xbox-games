@@ -35,15 +35,15 @@
     "@babel/helper-string-parser" "^7.29.15"
     "@babel/helper-validator-identifier" "^7.29.7"
 
-"@babylonjs/core@^9.38.1":
-  version "9.38.1"
-  resolved "https://registry.yarnpkg.com/@babylonjs/core/-/core-9.38.1.tgz#578454146d4464bbfd2719b8800dd639570c06fe"
-  integrity sha512-IMzIzPi2MgDmj673WZTEyXIN7M4Q/m5A/+A1w9ls68bUDa3Julj834ceaalw56J5xC+/p31bjQJAb7JtzxHL2g==
+"@babylonjs/core@^9.40.0":
+  version "9.40.0"
+  resolved "https://registry.yarnpkg.com/@babylonjs/core/-/core-9.40.0.tgz#efbd674e178ffaea2fd09ead0bcd75d5ec4a0445"
+  integrity sha512-XWjjp31lrA7Oer6OmMdgoQ8Fs1Zwd9NJFhz8m4J/BX84oJ+gmzPaMQbjl2n5bQR0zwk11CFEyAleBonMw8GF3w==
 
-"@babylonjs/loaders@^9.38.1":
-  version "9.39.0"
-  resolved "https://registry.yarnpkg.com/@babylonjs/loaders/-/loaders-9.39.0.tgz#37286dbf0b51661c485f82b4d7a7249720bce02b"
-  integrity sha512-yHqR1mdy3ZFzfWGP8zHgemaeH/vGhItVHpAoM6i5lWTpNTIvG7d/h1HTv0kyT1a185htlv0oQVazTX75EWYoWg==
+"@babylonjs/loaders@^9.40.0":
+  version "9.40.0"
+  resolved "https://registry.yarnpkg.com/@babylonjs/loaders/-/loaders-9.40.0.tgz#71f5669ddb9a54d50da96df91ad2d88d63f0bb50"
+  integrity sha512-Tp91AhdU7nPq1kX+UASKxr4i3kx/SflDSWe6BxhL6YmfTCPKtHJeHW2XRL9wxx5TqLEVitkmbptkbZKxZ3e1aw==
 
 "@bcoe/v8-coverage@^1.0.2":
   version "1.0.2"
