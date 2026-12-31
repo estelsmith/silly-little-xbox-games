@@ -12,6 +12,7 @@ import { UiSoundPlayer } from "../shared/audio.ts";
 import { formatBuildStampLines, getWebBuildInfo, type WebBuildInfo } from "../shared/buildInfo.ts";
 import type { HostBuildInfo } from "../shared/hostBridge.ts";
 import type { InputReader } from "../shared/input.ts";
+import { isPerfSuiteChordTriggered } from "../shared/perfSuite/metrics.ts";
 import { flushSceneQueries, optimizeStaticActor } from "../shared/poolable.ts";
 import type { GameModule } from "../shared/types.ts";
 import {
@@ -480,6 +481,7 @@ export class LauncherScene extends Scene {
     private readonly onLaunchGame?: (game: GameModule, engine: Engine) => Promise<void> | void,
     private readonly getHostBuildInfo?: () => HostBuildInfo | null,
     webBuildInfo?: WebBuildInfo,
+    private readonly onLaunchPerfSuite?: (engine: Engine) => Promise<void> | void,
   ) {
     super();
     this.webBuildInfo = webBuildInfo ?? getWebBuildInfo();
@@ -959,6 +961,38 @@ export class LauncherScene extends Scene {
     }
   }
 
+  private launchPerfSuite(engine: Engine): void {
+    if (this.isLaunching || !this.onLaunchPerfSuite) {
+      return;
+    }
+    this.dismissErrorBanner();
+    this.isLaunching = true;
+    const token = (this.launchToken += 1);
+    this.onBeforeLaunch?.();
+    this.sounds.playConfirm();
+    try {
+      const launchResult = this.onLaunchPerfSuite(engine);
+      void Promise.resolve(launchResult)
+        .catch(() => {
+          if (this.launchToken === token) {
+            this.sounds.playBack();
+            this.showErrorBanner("Performance Suite");
+          }
+        })
+        .finally(() => {
+          if (this.launchToken === token) {
+            this.isLaunching = false;
+          }
+        });
+    } catch {
+      if (this.launchToken === token) {
+        this.isLaunching = false;
+        this.sounds.playBack();
+        this.showErrorBanner("Performance Suite");
+      }
+    }
+  }
+
   private syncBuildStamp(): void {
     const currentHost = this.getHostBuildInfo?.() ?? null;
     if (currentHost === this.lastHostBuildInfo) {
@@ -997,6 +1031,11 @@ export class LauncherScene extends Scene {
     if (this.launchErrorMessage !== null && snapshot.justPressed.cancel) {
       this.dismissErrorBanner();
       this.sounds.playBack();
+      return;
+    }
+
+    if (this.onLaunchPerfSuite && isPerfSuiteChordTriggered(snapshot)) {
+      this.launchPerfSuite(engine);
       return;
     }
 

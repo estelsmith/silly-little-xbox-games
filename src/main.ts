@@ -137,6 +137,15 @@ if (debug && debugPanel) {
             const { createBabylonSmokeModule } = await import("./shared/babylonSmokeScene.ts");
             await runtimeShell.launch(createBabylonSmokeModule());
           },
+          launchPerfSuite: async (options?: { readonly fastMode?: boolean }) => {
+            const { createPerfSuiteModule } = await import("./shared/perfSuite/index.ts");
+            await runtimeShell.launch(
+              createPerfSuiteModule({
+                getHostBuildInfo: () => hostBuildInfo,
+                fastMode: options?.fastMode === true,
+              }),
+            );
+          },
         }
       : {}),
   };
@@ -201,6 +210,15 @@ if (initialHost) {
   initialHost.addEventListener("message", handleHostInfoMessage);
 }
 
+async function launchPerfSuiteModule(): Promise<void> {
+  const { createPerfSuiteModule } = await import("./shared/perfSuite/index.ts");
+  await runtimeShell.launch(
+    createPerfSuiteModule({
+      getHostBuildInfo: () => hostBuildInfo,
+    }),
+  );
+}
+
 engine.addScene(
   LAUNCHER_SCENE_KEY,
   new LauncherScene(
@@ -211,6 +229,8 @@ engine.addScene(
     undefined,
     launchGameModule,
     () => hostBuildInfo,
+    undefined,
+    launchPerfSuiteModule,
   ),
 );
 

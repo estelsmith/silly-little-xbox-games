@@ -184,6 +184,7 @@ interface WindowDebugBridge {
   setPanelOpen(open: boolean): void;
   togglePanel(): void;
   launchBabylonSmokeTest?(): Promise<void>;
+  launchPerfSuite?(options?: { readonly fastMode?: boolean }): Promise<void>;
 }
 
 declare global {
