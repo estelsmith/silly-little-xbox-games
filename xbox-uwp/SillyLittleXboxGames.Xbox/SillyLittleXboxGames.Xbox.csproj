@@ -150,7 +150,8 @@
     <VisualStudioVersion>14.0</VisualStudioVersion>
   </PropertyGroup>
   <Import Project="$(MSBuildExtensionsPath)\Microsoft\WindowsXaml\v$(VisualStudioVersion)\Microsoft.Windows.UI.Xaml.CSharp.targets" />
-  <Target Name="GenerateBuildInfo" BeforeTargets="CoreCompile">
+  <Target Name="GenerateBuildInfo" DependsOnTargets="PrepareForBuild" BeforeTargets="BeforeCompile;XamlPreCompile;CoreCompile">
+    <MakeDir Directories="$(IntermediateOutputPath)" Condition="!Exists('$(IntermediateOutputPath)')" />
     <PropertyGroup>
       <_BuildGitHash Condition="'$(BuildGitHash)' != ''">$(BuildGitHash)</_BuildGitHash>
       <_BuildGitHash Condition="'$(_BuildGitHash)' == '' and $([System.String]::Copy('$(GITHUB_SHA)').Length) &gt;= 7">$([System.String]::Copy('$(GITHUB_SHA)').Substring(0, 7))</_BuildGitHash>
