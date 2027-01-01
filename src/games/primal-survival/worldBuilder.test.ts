@@ -449,6 +449,9 @@ describe("PrimalWorldBuilder", () => {
     expect(terrain instanceof Mesh ? terrain.getTotalIndices() : 0).toBe(55296);
     expect(terrain?.isWorldMatrixFrozen).toBe(true);
     expect(terrain?.receiveShadows).toBe(true);
+    // Seabed shares terrainMat and keeps receiveShadows=true so it reuses the same splat shader
+    const seabed = scene.getMeshByName("primal-seabed");
+    expect(seabed?.receiveShadows).toBe(true);
     const terrainMat = getPbrMaterial(scene, "primal-terrain-mat");
     expect(terrain?.material).toBe(terrainMat);
     expect(terrainMat.albedoTexture).not.toBeNull();
@@ -2425,6 +2428,7 @@ describe("PrimalWorldBuilder", () => {
     // 3. Driftwood keeps South Beach foreground (-18..-8, -72..-58) completely clean; pebbles are dense & receive shadows
     const driftwood = scene.getMeshByName("primal-beach-driftwood") as Mesh | null;
     expect(driftwood).toBeInstanceOf(Mesh);
+    expect(driftwood?.receiveShadows).toBe(false);
     if (driftwood) {
       for (const mat of driftwood.thinInstanceGetWorldMatrices()) {
         const dx = mat.m[12] ?? 0;

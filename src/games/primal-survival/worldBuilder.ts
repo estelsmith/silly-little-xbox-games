@@ -4968,6 +4968,7 @@ export class PrimalWorldBuilder {
     mat.environmentIntensity = source.environmentIntensity;
     mat.backFaceCulling = source.backFaceCulling;
     mat.sideOrientation = source.sideOrientation;
+    mat.usePhysicalLightFalloff = false;
     mat.maxSimultaneousLights = 2;
     new PrimalObeliskGlowPlugin(mat, glow);
     new PrimalFarHazePlugin(mat, this.farHaze);
@@ -5093,16 +5094,20 @@ export class PrimalWorldBuilder {
       return;
     }
 
+    const upgradedModelIds = new Set<PrimalModelId>();
     for (const st of this.structureVisuals.values()) {
       const modelId = getStructureModelId(st.kind);
       if (st.usingCompiled || !modelId || !this.catalog.isLoaded(modelId)) {
         continue;
       }
       this.upgradeStructureVisual(st);
+      upgradedModelIds.add(modelId);
     }
 
     this.disposeUpgradedFallbackResources();
-    this.catalog.resyncLights();
+    for (const modelId of upgradedModelIds) {
+      this.catalog.resyncLights(undefined, modelId);
+    }
 
     if (this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
       this.modelsUpgraded = true;
@@ -5975,6 +5980,7 @@ export class PrimalWorldBuilder {
     seabed.setVerticesData("color", seabedColors, false);
     seabed.position.y = SEABED_Y;
     seabed.material = terrainMat;
+    seabed.receiveShadows = true;
     seabed.isPickable = false;
     seabed.parent = this.worldRoot;
     seabed.computeWorldMatrix(true);
@@ -7095,7 +7101,7 @@ export class PrimalWorldBuilder {
     driftwoodMesh.material = driftwoodMat;
     driftwoodMesh.isPickable = false;
     driftwoodMesh.alwaysSelectAsActiveMesh = false;
-    driftwoodMesh.receiveShadows = true;
+    driftwoodMesh.receiveShadows = false;
     driftwoodMesh.parent = this.worldRoot;
 
     const targetDriftwood = 28;

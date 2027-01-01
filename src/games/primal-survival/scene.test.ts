@@ -2775,6 +2775,126 @@ describe("mountPrimalSurvival headless NullEngine integration", () => {
     engine.dispose();
   });
 
+  it("keeps the loading overlay up while async parallel shaders are still compiling and scopes Tier-2 light resyncs to upgraded model IDs", async () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    // Simulate a WebGL2 canvas with async KHR_parallel_shader_compile programs finishing over several frames
+    vi.spyOn(engine, "getRenderingCanvas").mockReturnValue(canvas);
+    let effectA = false;
+    let effectB = false;
+    const mockCompiledEffects: Record<string, { isReady(): boolean }> = {
+      "shader-a": { isReady: () => effectA },
+      "shader-b": { isReady: () => effectB },
+    };
+    Object.defineProperty(engine, "_compiledEffects", {
+      value: mockCompiledEffects,
+      configurable: true,
+    });
+    vi.spyOn(engine, "areAllEffectsReady").mockImplementation(() => effectA && effectB);
+
+    const pendingYields: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        pendingYields.push(resolve);
+      });
+    const flushMicrotasks = async (): Promise<void> => {
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    };
+    const stepYield = async (): Promise<void> => {
+      const next = pendingYields.shift();
+      if (next) {
+        next();
+      }
+      await flushMicrotasks();
+    };
+
+    const controller = new PrimalSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      modelLoader: createMockModelLoader().loader,
+      storage: createMemoryStorage(),
+      startInMenu: true,
+      progressiveLoading: true,
+      yieldFrame,
+      mountStartMs: 100,
+    });
+
+    const resyncSpy = vi.spyOn(controller.catalog, "resyncLights");
+
+    // Advance until Stage 5 COMPILING SHADERS begins (all Tier-1 models loaded)
+    let guard = 0;
+    while (Number(debug.getState()?.["loadingProgress"] ?? 0) < 0.92 && guard < 40) {
+      guard += 1;
+      await stepYield();
+    }
+    expect(Number(debug.getState()?.["loadingProgress"] ?? 0)).toBeGreaterThanOrEqual(0.92);
+
+    // While shaders are still compiling, loading MUST remain active and Title Screen hidden
+    for (let i = 0; i < 4; i += 1) {
+      await stepYield();
+    }
+    const loadingEl = rawContainer.findOne((el) => el.dataset["overlay"] === "loading");
+    const titleEl = rawContainer.findOne((el) => el.dataset["overlay"] === "title");
+    const detailEl = rawContainer.findOne((el) => el.dataset["loadingField"] === "detail");
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(loadingEl?.classList.contains("visible")).toBe(true);
+    expect(titleEl?.classList.contains("visible")).toBe(false);
+    expect(detailEl?.textContent).toContain("(0/2)");
+
+    // Partial shader completion updates progress cleanly without revealing half-rendered Title Screen
+    effectA = true;
+    await stepYield();
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(detailEl?.textContent).toContain("(1/2)");
+
+    // Once all effects finish compiling, Stage 5 settles Pass 1, Pass 2, and Finalize then reveals Title
+    effectB = true;
+    let finishGuard = 0;
+    while (debug.getState()?.["loading"] === true && finishGuard < 20) {
+      finishGuard += 1;
+      await stepYield();
+    }
+    expect(finishGuard).toBeLessThan(20);
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(loadingEl?.classList.contains("visible")).toBe(false);
+    expect(titleEl?.classList.contains("visible")).toBe(true);
+
+    // Now clear the spy and drain background Tier-2 streaming: resyncLights must only target specific IDs
+    resyncSpy.mockClear();
+    let bgGuard = 0;
+    while (debug.getState()?.["modelsReady"] !== true && bgGuard < 80) {
+      bgGuard += 1;
+      await stepYield();
+      controller.update(1 / 60);
+    }
+    expect(bgGuard).toBeLessThan(80);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    for (const call of resyncSpy.mock.calls) {
+      expect(call[1]).toBeDefined();
+    }
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
   it("navigates Codex grids with column-preserving strides across blueprints (4 cols), dinos (2 cols), and craft (3 cols)", () => {
     const { doc, container } = installDomHarness();
     const debug = new DebugRegistry();

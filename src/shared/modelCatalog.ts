@@ -349,7 +349,7 @@ function resyncContainerLights(container: AssetContainer | null, light?: Light):
   if (!container) {
     return;
   }
-  const disposeOnDisable = light ? !light.isEnabled() : true;
+  const disposeOnDisable = light ? !light.isEnabled() : false;
   for (const mesh of container.meshes) {
     if (light) {
       if (typeof mesh._resyncLightSource === "function") {

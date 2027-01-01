@@ -1,6 +1,7 @@
+import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
-import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompiledModelAsset, ModelContainerLoader } from "../src/shared/modelAssets.ts";
@@ -255,13 +256,32 @@ describe("ModelCatalog", () => {
     const crateOne = vi.spyOn(crate, "_resyncLightSource");
     const vanOne = vi.spyOn(van, "_resyncLightSource");
     const vanAll = vi.spyOn(van, "_resyncLightSources");
+    const vanInstMesh = van instanceof Mesh ? van.createInstance("van-inst") : null;
+    if (!vanInstMesh) {
+      throw new Error("Expected source van Mesh for instancing");
+    }
+    const instLightDirty = vi.spyOn(vanInstMesh, "_markSubMeshesAsLightDirty");
+
     catalog.resyncLights(light, "van");
     expect(crateOne).not.toHaveBeenCalled();
     expect(vanOne).toHaveBeenCalledWith(light);
+    expect(instLightDirty).toHaveBeenLastCalledWith(false);
+
+    light.setEnabled(false);
+    catalog.resyncLights(light, "van");
+    expect(instLightDirty).toHaveBeenLastCalledWith(true);
+
+    light.setEnabled(true);
     catalog.resyncLights(light);
     expect(crateOne).toHaveBeenCalledTimes(1);
+    expect(instLightDirty).toHaveBeenLastCalledWith(false);
+
     catalog.resyncLights();
     expect(vanAll).toHaveBeenCalledTimes(1);
+    // Full resync without a disabled light must NOT dispose already-compiled instanced effects
+    expect(instLightDirty).toHaveBeenLastCalledWith(false);
+
+    vanInstMesh.dispose();
     catalog.dispose();
     catalog.resyncLights();
     expect(vanAll).toHaveBeenCalledTimes(1);

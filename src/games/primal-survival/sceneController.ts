@@ -85,6 +85,52 @@ const AIM_CAMERA_FOV = 0.72;
 const MOUNTED_CAMERA_FOV = 1.02;
 const FLIGHT_CAMERA_FOV = 1.06;
 const SHADER_WARMUP_FOV = 1.45;
+const SHADER_WARMUP_PASS_MAX_WAIT_MS = 25_000;
+const TIER2_STREAM_CONCURRENCY = 6;
+const TIER2_UPGRADE_BUDGET_PLAYING_MS = 4;
+const TIER2_UPGRADE_BUDGET_MENU_MS = 16;
+
+interface EffectReadinessProbe {
+  isReady(): boolean;
+  getCompilationError?(): string;
+}
+
+interface EngineWithEffectsCache {
+  areAllEffectsReady(): boolean;
+  getRenderingCanvas(): unknown;
+  readonly _compiledEffects?: Readonly<Record<string, EffectReadinessProbe | undefined>>;
+}
+
+function readEngineEffectProgress(engine: EngineWithEffectsCache): {
+  readonly allReady: boolean;
+  readonly ready: number;
+  readonly total: number;
+} {
+  const cache = engine._compiledEffects;
+  if (cache && typeof cache === "object") {
+    let total = 0;
+    let ready = 0;
+    for (const key in cache) {
+      const eff = cache[key];
+      if (!eff || typeof eff.isReady !== "function") {
+        continue;
+      }
+      total += 1;
+      if (eff.isReady() || Boolean(eff.getCompilationError?.())) {
+        ready += 1;
+      }
+    }
+    if (total > 0) {
+      return {
+        allReady: ready >= total && engine.areAllEffectsReady(),
+        ready,
+        total,
+      };
+    }
+  }
+  const allReady = engine.areAllEffectsReady();
+  return { allReady, ready: allReady ? 1 : 0, total: 1 };
+}
 const CROUCH_EYE_HEIGHT = 1.1;
 const THIRD_PERSON_CAMERA_DIST = 4.2;
 const THIRD_PERSON_SHOULDER_OFFSET = 0.42;
@@ -1610,36 +1656,56 @@ export class PrimalSceneController {
         return;
       }
 
-      // Stage 5 (0.92 -> 1.00): 2-pass wide-FOV 360° shader warmup behind opaque loading overlay
-      this.setLoadingProgress(0.94, "COMPILING SHADERS", "Warming forward island shaders...");
+      // Stage 5 (0.92 -> 1.00): 2-pass wide-FOV 360° shader warmup behind opaque loading overlay.
+      // Wait for async KHR_parallel_shader_compile programs (ShadowMap -> PrePass -> PBR/TerrainSplat)
+      // to finish and render at least one complete Title frame before hiding the loading overlay.
+      this.setLoadingProgress(0.92, "COMPILING SHADERS", "Warming forward island shaders...");
       this.restoreRenderMute();
       this.shaderWarmupPass = 1;
       this.worldBuilder.setShaderWarmupActive(true);
       this.entities3d.setShaderWarmupViewmodelVisible(true);
       this.flushAndSync(0);
 
-      await yieldFrame();
-      if (isCancelled()) {
+      const pass1Ok = await this.waitForStageShadersReady(scene, yieldFrame, isCancelled, {
+        progressStart: 0.92,
+        progressEnd: 0.96,
+        detailPrefix: "Compiling island shaders",
+        minConsecutiveReadyFrames: 2,
+        maxWaitMs: SHADER_WARMUP_PASS_MAX_WAIT_MS,
+      });
+      if (!pass1Ok) {
         clearShaderWarmup();
         return;
       }
 
       this.shaderWarmupPass = 2;
-      this.setLoadingProgress(0.97, "COMPILING SHADERS", "Warming horizon & canopy shaders...");
+      this.setLoadingProgress(0.96, "COMPILING SHADERS", "Warming horizon & canopy shaders...");
       this.syncCamera(this.lastSnapshot, 0);
 
-      await yieldFrame();
-      if (isCancelled()) {
+      const pass2Ok = await this.waitForStageShadersReady(scene, yieldFrame, isCancelled, {
+        progressStart: 0.96,
+        progressEnd: 0.98,
+        detailPrefix: "Compiling horizon shaders",
+        minConsecutiveReadyFrames: 1,
+        maxWaitMs: SHADER_WARMUP_PASS_MAX_WAIT_MS,
+      });
+      if (!pass2Ok) {
         clearShaderWarmup();
         return;
       }
 
       clearShaderWarmup();
-      this.setLoadingProgress(0.99, "COMPILING SHADERS", "Finalizing island vista...");
+      this.setLoadingProgress(0.98, "COMPILING SHADERS", "Finalizing island vista...");
       this.flushAndSync(0);
 
-      await yieldFrame();
-      if (isCancelled()) {
+      const finalizeOk = await this.waitForStageShadersReady(scene, yieldFrame, isCancelled, {
+        progressStart: 0.98,
+        progressEnd: 0.99,
+        detailPrefix: "Finalizing island vista",
+        minConsecutiveReadyFrames: 1,
+        maxWaitMs: SHADER_WARMUP_PASS_MAX_WAIT_MS,
+      });
+      if (!finalizeOk) {
         return;
       }
 
@@ -1698,6 +1764,63 @@ export class PrimalSceneController {
     }
   }
 
+  private async waitForStageShadersReady(
+    scene: Scene,
+    yieldFrame: () => Promise<void>,
+    isCancelled: () => boolean,
+    options: {
+      readonly progressStart: number;
+      readonly progressEnd: number;
+      readonly detailPrefix: string;
+      readonly minConsecutiveReadyFrames: number;
+      readonly maxWaitMs: number;
+    },
+  ): Promise<boolean> {
+    const engine = scene.getEngine() as unknown as EngineWithEffectsCache;
+    const hasWebGlCanvas = Boolean(engine.getRenderingCanvas());
+    const requiredReadyFrames = hasWebGlCanvas ? Math.max(1, options.minConsecutiveReadyFrames) : 1;
+    const deadlineMs = nowPerfMs() + Math.max(0, options.maxWaitMs);
+    let consecutiveReady = 0;
+    let lastTotal = -1;
+
+    while (!isCancelled()) {
+      await yieldFrame();
+      if (isCancelled()) {
+        return false;
+      }
+
+      const probe = readEngineEffectProgress(engine);
+      const totalChanged = lastTotal >= 0 && probe.total !== lastTotal;
+      lastTotal = probe.total;
+
+      if (probe.allReady && !totalChanged) {
+        consecutiveReady += 1;
+        if (consecutiveReady >= requiredReadyFrames) {
+          return true;
+        }
+      } else {
+        consecutiveReady = 0;
+      }
+
+      if (nowPerfMs() >= deadlineMs) {
+        return true;
+      }
+
+      if (hasWebGlCanvas && probe.total > 1) {
+        const ratio = clamp01(probe.ready / probe.total);
+        const progress =
+          options.progressStart + (options.progressEnd - options.progressStart) * ratio;
+        this.setLoadingProgress(
+          progress,
+          "COMPILING SHADERS",
+          `${options.detailPrefix} (${String(probe.ready)}/${String(probe.total)})...`,
+        );
+      }
+    }
+
+    return false;
+  }
+
   private async runBackgroundTier2Streaming(scene: Scene): Promise<void> {
     const isCancelled = (): boolean => this.isStartupCancelled(scene);
     if (isCancelled()) {
@@ -1705,7 +1828,7 @@ export class PrimalSceneController {
     }
     try {
       const completed = await this.catalog.load({
-        concurrency: 6,
+        concurrency: TIER2_STREAM_CONCURRENCY,
         onModelLoaded: (_settled, _total, id, ok) => {
           if (ok && !isCancelled()) {
             this.pendingTier2UpgradeIds.push(id);
@@ -1716,10 +1839,13 @@ export class PrimalSceneController {
         return;
       }
 
-      // Drain any remaining Tier-2 upgrades: flush immediately on Title/Paused screens, or time-budget
-      // during live gameplay so 60 FPS stays smooth while software E2E renderers finish without extra RAF stalls.
+      // Drain any remaining Tier-2 upgrades within a bounded per-frame budget so both Title and
+      // live gameplay stay responsive while streaming finishes promptly.
       while (!isCancelled() && this.pendingTier2UpgradeIds.length > 0) {
-        const budgetMs = this.lastSnapshot.mode === "playing" ? 4 : Number.POSITIVE_INFINITY;
+        const budgetMs =
+          this.lastSnapshot.mode === "playing"
+            ? TIER2_UPGRADE_BUDGET_PLAYING_MS
+            : TIER2_UPGRADE_BUDGET_MENU_MS;
         this.flushPendingTier2Upgrades(budgetMs);
         if (this.pendingTier2UpgradeIds.length > 0) {
           await this.frameYielder.yieldFrame();
@@ -1740,26 +1866,33 @@ export class PrimalSceneController {
       return;
     }
     const startMs = nowPerfMs();
-    let anyUpgraded = false;
+    const upgradedIds: PrimalModelId[] = [];
     let processed = 0;
     while (this.pendingTier2UpgradeIds.length > 0) {
       const id = this.pendingTier2UpgradeIds.shift();
       if (!id) {
         continue;
       }
+      let modelUpgraded = false;
       if (this.worldBuilder.upgradeLoadedModel(id)) {
-        anyUpgraded = true;
+        modelUpgraded = true;
       }
       if (this.entities3d.upgradeLoadedModel(id)) {
-        anyUpgraded = true;
+        modelUpgraded = true;
+      }
+      if (modelUpgraded) {
+        upgradedIds.push(id);
       }
       processed += 1;
       if (processed >= 1 && nowPerfMs() - startMs >= budgetMs) {
         break;
       }
     }
-    if (anyUpgraded) {
-      this.catalog.resyncLights();
+    for (let i = 0; i < upgradedIds.length; i += 1) {
+      const upgradedId = upgradedIds[i];
+      if (upgradedId) {
+        this.catalog.resyncLights(undefined, upgradedId);
+      }
     }
     if (this.catalog.isReady() && this.pendingTier2UpgradeIds.length === 0) {
       this.finalizeTier2Streaming();
@@ -1773,7 +1906,6 @@ export class PrimalSceneController {
     this.tier2StreamFinalized = true;
     this.worldBuilder.rebuildStructuresAndFinalizeModels();
     this.entities3d.finalizeModelRebuild();
-    this.catalog.resyncLights();
   }
 
   private prioritizeNeededTier2Models(snap: PrimalSnapshot): void {
@@ -4164,9 +4296,12 @@ export class PrimalSceneController {
       return;
     }
 
-    // Drain background-loaded Tier-2 models within a 4ms gameplay budget (or immediately on Title/Pause)
+    // Drain background-loaded Tier-2 models within a bounded per-frame budget
     if (this.pendingTier2UpgradeIds.length > 0) {
-      const budgetMs = this.lastSnapshot.mode === "playing" ? 4 : Number.POSITIVE_INFINITY;
+      const budgetMs =
+        this.lastSnapshot.mode === "playing"
+          ? TIER2_UPGRADE_BUDGET_PLAYING_MS
+          : TIER2_UPGRADE_BUDGET_MENU_MS;
       this.flushPendingTier2Upgrades(budgetMs);
     }
     if (!this.catalog.isReady()) {
