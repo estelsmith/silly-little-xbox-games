@@ -18,8 +18,12 @@ namespace SillyLittleXboxGames.Xbox
         private const string AllowedHost = "estelsmith.github.io";
         private const string AllowedPathPrefix = "/silly-little-xbox-games";
 
+        private const int MaxGpuExitsInWindow = 3;
+        private static readonly TimeSpan GpuExitWindow = TimeSpan.FromSeconds(15);
+
         private readonly NativeGamepadBridge _gamepadBridge = new NativeGamepadBridge();
         private readonly DispatcherTimer _hostReadyFallbackTimer = new DispatcherTimer();
+        private readonly Queue<DateTimeOffset> _recentGpuExitTimestamps = new Queue<DateTimeOffset>();
         private readonly string _appVersion;
         private bool _coreInitialized;
         private bool _isInitializing;
@@ -371,6 +375,7 @@ namespace SillyLittleXboxGames.Xbox
         private void LoadGameLauncher()
         {
             _isGameActive = false;
+            _recentGpuExitTimestamps.Clear();
             _gamepadBridge.StopRumble();
             _gamepadBridge.ResetLastSent();
 
@@ -392,6 +397,7 @@ namespace SillyLittleXboxGames.Xbox
         {
             _hostReadyFallbackTimer.Stop();
             _isGameActive = false;
+            _recentGpuExitTimestamps.Clear();
             _gamepadBridge.StopRumble();
             _gamepadBridge.ResetOverlayConfirmState();
 
@@ -497,6 +503,29 @@ namespace SillyLittleXboxGames.Xbox
 
         private void OnProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs args)
         {
+            if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.GpuProcessExited)
+            {
+                // Per WebView2 docs, GpuProcessExited is non-fatal and WebView2 automatically
+                // respawns the GPU process (firing webglcontextlost to the web app). Only show
+                // the fatal error overlay if GPU crashes repeat in a tight loop.
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                while (_recentGpuExitTimestamps.Count > 0 &&
+                       now - _recentGpuExitTimestamps.Peek() > GpuExitWindow)
+                {
+                    _recentGpuExitTimestamps.Dequeue();
+                }
+
+                _recentGpuExitTimestamps.Enqueue(now);
+                if (_recentGpuExitTimestamps.Count < MaxGpuExitsInWindow)
+                {
+                    return;
+                }
+
+                _recentGpuExitTimestamps.Clear();
+                ShowErrorOverlay("The game view stopped unexpectedly (GpuProcessExited — repeated GPU crashes).");
+                return;
+            }
+
             if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
             {
                 DetachWebViewEvents(sender ?? GameWebView.CoreWebView2);

@@ -7,9 +7,11 @@ import { DebugRegistry } from "../src/shared/debug.ts";
 import { createEmptyActionMap, type InputSnapshot } from "../src/shared/input.ts";
 import {
   createGpuTimerProbe,
+  isXboxWebViewOrBrowser,
   probeDeviceCapabilities,
 } from "../src/shared/perfSuite/benchmarks.ts";
 import { createPerfSuiteModule, PERF_SUITE_GAME_ID } from "../src/shared/perfSuite/index.ts";
+import { PerfSuiteOverlay } from "../src/shared/perfSuite/overlay.ts";
 import {
   buildScorecardRows,
   computePercentile,
@@ -383,6 +385,121 @@ describe("WebGL2 capability probe & GPU timer query", () => {
     timer.dispose();
 
     expect(createGpuTimerProbe(null).supported).toBe(false);
+  });
+
+  it("disables EXT_disjoint_timer_query_webgl2 completely on Xbox WebView2 and Xbox Edge to prevent GpuProcessExited", () => {
+    const fakeWebViewHost = {
+      chrome: {
+        webview: {
+          postMessage: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+      },
+    };
+    expect(isXboxWebViewOrBrowser(fakeWebViewHost, { userAgent: "Mozilla/5.0" })).toBe(true);
+    expect(
+      isXboxWebViewOrBrowser(
+        {},
+        { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; Xbox; Xbox Series X) Edg/120.0" },
+      ),
+    ).toBe(true);
+    expect(
+      isXboxWebViewOrBrowser({}, { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)" }),
+    ).toBe(false);
+
+    const getExtension = vi.fn((name: string) => {
+      if (name === "EXT_disjoint_timer_query_webgl2") {
+        throw new Error("should never touch timer query extension on Xbox");
+      }
+      return null;
+    });
+    const beginQuery = vi.fn();
+    const mockGl = {
+      VERSION: 0x1f02,
+      RENDERER: 0x1f01,
+      VENDOR: 0x1f00,
+      MAX_TEXTURE_SIZE: 0x0d33,
+      MAX_FRAGMENT_UNIFORM_VECTORS: 0x8dfd,
+      getExtension,
+      getParameter: () => "WebGL 2.0",
+      createQuery: vi.fn(),
+      beginQuery,
+      endQuery: vi.fn(),
+      getQueryParameter: vi.fn(),
+      deleteQuery: vi.fn(),
+    } as unknown as WebGL2RenderingContext;
+
+    const timer = createGpuTimerProbe(mockGl, { disabled: true });
+    expect(timer.supported).toBe(false);
+    timer.begin();
+    timer.end();
+    expect(timer.pollCompletedMs()).toBeNull();
+    expect(beginQuery).not.toHaveBeenCalled();
+    expect(getExtension).not.toHaveBeenCalledWith("EXT_disjoint_timer_query_webgl2");
+
+    const fakeEngine = {
+      _gl: mockGl,
+      getRenderWidth: () => 1920,
+      getRenderHeight: () => 1080,
+    } as unknown as NullEngine;
+    const fakeCanvas = {
+      clientWidth: 1280,
+      clientHeight: 720,
+      width: 1920,
+      height: 1080,
+    } as unknown as HTMLCanvasElement;
+
+    const caps = probeDeviceCapabilities(fakeEngine, fakeCanvas, 60, undefined, {
+      disableTimerQuery: true,
+    });
+    expect(caps.timerQueryAvailable).toBe(false);
+    expect(getExtension).not.toHaveBeenCalledWith("EXT_disjoint_timer_query_webgl2");
+  });
+
+  it("guards GPU timer probe against null queries, lost contexts, and missing supported extensions", () => {
+    let contextLost = false;
+    const beginQuery = vi.fn();
+    const glMissingExt = {
+      getSupportedExtensions: () => ["WEBGL_debug_renderer_info"],
+      getExtension: vi.fn(),
+      createQuery: vi.fn(),
+      beginQuery,
+      endQuery: vi.fn(),
+    } as unknown as WebGL2RenderingContext;
+    expect(createGpuTimerProbe(glMissingExt, { disabled: false }).supported).toBe(false);
+
+    const glNullQuery = {
+      isContextLost: () => contextLost,
+      getExtension: () => ({ TIME_ELAPSED_EXT: 0x88bf, GPU_DISJOINT_EXT: 0x8fbb }),
+      createQuery: () => null,
+      beginQuery,
+      endQuery: vi.fn(),
+      getParameter: vi.fn(),
+      getQueryParameter: vi.fn(),
+      deleteQuery: vi.fn(),
+    } as unknown as WebGL2RenderingContext;
+    const probe = createGpuTimerProbe(glNullQuery, { disabled: false });
+    expect(probe.supported).toBe(true);
+    probe.begin();
+    expect(beginQuery).not.toHaveBeenCalled();
+
+    contextLost = true;
+    expect(createGpuTimerProbe(glNullQuery, { disabled: false }).supported).toBe(false);
+  });
+
+  it("renders visible error state on PerfSuiteOverlay.showError", () => {
+    activeFakeDom = installFakeDom();
+    const overlay = new PerfSuiteOverlay(activeFakeDom.container, {
+      onRerunFull: vi.fn(),
+      onRunVramStress: vi.fn(),
+      onTogglePage: vi.fn(),
+      onExit: vi.fn(),
+    });
+    overlay.showError("WebGL init failed");
+    expect(activeFakeDom.container.textContent).toContain("Performance Suite Error");
+    expect(activeFakeDom.container.textContent).toContain("WebGL init failed");
+    overlay.dispose();
   });
 });
 

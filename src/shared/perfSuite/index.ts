@@ -192,6 +192,7 @@ function mountPerfSuite(
             lastError = error instanceof Error ? error.message : String(error);
             phase = "done";
             inputGuardFrames = 2;
+            overlay.showError(lastError);
           });
       };
 

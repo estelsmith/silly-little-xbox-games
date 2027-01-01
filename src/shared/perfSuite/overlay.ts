@@ -465,6 +465,15 @@ export class PerfSuiteOverlay {
     this.renderReportBody(report);
   }
 
+  showError(message: string): void {
+    this.reportEl.style.display = "none";
+    this.blurProbeEl.style.display = "none";
+    this.hudBarEl.style.display = "flex";
+    this.hudStageEl.textContent = "Performance Suite Error";
+    this.hudStepEl.textContent = `${message}  (A / Enter: Retry · B / Esc: Launcher)`;
+    this.hudFillEl.style.width = "100%";
+  }
+
   dispose(): void {
     this.root.remove();
   }

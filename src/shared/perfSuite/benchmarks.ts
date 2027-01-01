@@ -119,56 +119,87 @@ export function getWebGL2Context(engine: AbstractEngine): WebGL2RenderingContext
   return null;
 }
 
-export function createGpuTimerProbe(gl: WebGL2RenderingContext | null): {
+export function isXboxWebViewOrBrowser(
+  win: unknown = typeof window !== "undefined" ? window : undefined,
+  nav: { readonly userAgent?: string } | undefined = typeof navigator !== "undefined"
+    ? navigator
+    : undefined,
+): boolean {
+  if (isXboxHostApp(win)) {
+    return true;
+  }
+  const ua = typeof nav?.userAgent === "string" ? nav.userAgent : "";
+  return /\bXbox\b/i.test(ua);
+}
+
+export function createGpuTimerProbe(
+  gl: WebGL2RenderingContext | null,
+  options?: { readonly disabled?: boolean },
+): {
   readonly supported: boolean;
   begin(): void;
   end(): void;
   pollCompletedMs(): number | null;
   dispose(): void;
 } {
+  const noopProbe = {
+    supported: false,
+    begin() {},
+    end() {},
+    pollCompletedMs: () => null,
+    dispose() {},
+  };
+
+  // Xbox WebView2 / Edge ANGLE D3D11 crashes the GPU process (GpuProcessExited) when
+  // EXT_disjoint_timer_query_webgl2 queries (TIME_ELAPSED_EXT) are issued. Never enable
+  // or execute WebGL timer queries on Xbox.
+  if (options?.disabled ?? isXboxWebViewOrBrowser()) {
+    return noopProbe;
+  }
+
   if (
     !gl ||
     typeof gl.createQuery !== "function" ||
     typeof gl.beginQuery !== "function" ||
-    typeof gl.endQuery !== "function"
+    typeof gl.endQuery !== "function" ||
+    (typeof gl.isContextLost === "function" && gl.isContextLost())
   ) {
-    return {
-      supported: false,
-      begin() {},
-      end() {},
-      pollCompletedMs: () => null,
-      dispose() {},
-    };
+    return noopProbe;
   }
 
   let ext: ExtDisjointTimerQueryWebGL2 | null = null;
   try {
+    const supportedExts =
+      typeof gl.getSupportedExtensions === "function" ? gl.getSupportedExtensions() : null;
+    if (supportedExts && !supportedExts.includes("EXT_disjoint_timer_query_webgl2")) {
+      return noopProbe;
+    }
     ext = gl.getExtension("EXT_disjoint_timer_query_webgl2") as ExtDisjointTimerQueryWebGL2 | null;
   } catch {
     ext = null;
   }
   if (!ext) {
-    return {
-      supported: false,
-      begin() {},
-      end() {},
-      pollCompletedMs: () => null,
-      dispose() {},
-    };
+    return noopProbe;
   }
 
   const pending: WebGLQuery[] = [];
   let activeQuery: WebGLQuery | null = null;
   let broken = false;
 
+  const isLost = (): boolean => typeof gl.isContextLost === "function" && gl.isContextLost();
+
   return {
     supported: true,
     begin(): void {
-      if (broken || activeQuery || pending.length >= 6) {
+      if (broken || activeQuery || pending.length >= 6 || isLost()) {
         return;
       }
       try {
-        const query = gl.createQuery();
+        const query = gl.createQuery() as WebGLQuery | null;
+        if (!query) {
+          broken = true;
+          return;
+        }
         gl.beginQuery(ext.TIME_ELAPSED_EXT, query);
         activeQuery = query;
       } catch {
@@ -176,7 +207,8 @@ export function createGpuTimerProbe(gl: WebGL2RenderingContext | null): {
       }
     },
     end(): void {
-      if (broken || !activeQuery) {
+      if (broken || !activeQuery || isLost()) {
+        activeQuery = null;
         return;
       }
       try {
@@ -189,7 +221,7 @@ export function createGpuTimerProbe(gl: WebGL2RenderingContext | null): {
       }
     },
     pollCompletedMs(): number | null {
-      if (broken || pending.length === 0) {
+      if (broken || pending.length === 0 || isLost()) {
         return null;
       }
       try {
@@ -250,6 +282,7 @@ export function probeDeviceCapabilities(
   canvas: HTMLCanvasElement,
   detectedRefreshHz: number,
   getHostBuildInfo?: () => HostBuildInfo | null,
+  options?: { readonly disableTimerQuery?: boolean },
 ): DeviceCapabilities {
   const gl = getWebGL2Context(engine);
   const webBuild = getWebBuildInfo();
@@ -307,7 +340,10 @@ export function probeDeviceCapabilities(
       bptc = Boolean(gl.getExtension("EXT_texture_compression_bptc"));
       etc = Boolean(gl.getExtension("WEBGL_compressed_texture_etc"));
       astc = Boolean(gl.getExtension("WEBGL_compressed_texture_astc"));
-      timerQueryAvailable = Boolean(gl.getExtension("EXT_disjoint_timer_query_webgl2"));
+      const disableTimerQuery = options?.disableTimerQuery ?? isXboxWebViewOrBrowser();
+      timerQueryAvailable = disableTimerQuery
+        ? false
+        : Boolean(gl.getExtension("EXT_disjoint_timer_query_webgl2"));
     } catch {
       // Keep safe defaults if WebGL query throws
     }
@@ -571,6 +607,16 @@ export async function runPerfBenchmarkSuite(
     });
   };
 
+  const measureCompileFrame = async (stageTitle: string, label: string): Promise<number | null> => {
+    reportProgress(stageTitle, `${label} (compiling...)`);
+    const sample = await ticker.waitFrames(1);
+    if (deps.isAborted()) {
+      return null;
+    }
+    const firstCpu = sample.cpuDeltasMs[0];
+    return firstCpu !== undefined ? round2(firstCpu) : null;
+  };
+
   const measureCurrentScene = async (
     id: string,
     label: string,
@@ -676,7 +722,14 @@ export async function runPerfBenchmarkSuite(
       // 4. Lighting & Shader Scaling (Forward 4/6/8 + Clustered 24/48)
       if (!deps.isAborted()) {
         sections.push(
-          await runLightingStage(scene, hasWebGL, ticker, deps.isAborted, measureCurrentScene),
+          await runLightingStage(
+            scene,
+            hasWebGL,
+            ticker,
+            deps.isAborted,
+            measureCompileFrame,
+            measureCurrentScene,
+          ),
         );
       }
 
@@ -690,6 +743,7 @@ export async function runPerfBenchmarkSuite(
             ticker,
             deps.isAborted,
             deps.setBlurTestOverlay,
+            measureCompileFrame,
             measureCurrentScene,
           ),
         );
@@ -698,7 +752,14 @@ export async function runPerfBenchmarkSuite(
       // 6. Combined Realistic Heavy Scene
       if (!deps.isAborted()) {
         sections.push(
-          await runCombinedHeavyStage(scene, camera, hasWebGL, ticker, measureCurrentScene),
+          await runCombinedHeavyStage(
+            scene,
+            camera,
+            hasWebGL,
+            ticker,
+            measureCompileFrame,
+            measureCurrentScene,
+          ),
         );
       }
 
@@ -1007,6 +1068,7 @@ async function runLightingStage(
   hasWebGL: boolean,
   ticker: BenchmarkFrameTicker,
   isAborted: () => boolean,
+  measureCompileFrame: (stageTitle: string, label: string) => Promise<number | null>,
   measureStep: (
     id: string,
     label: string,
@@ -1094,9 +1156,11 @@ async function runLightingStage(
       }
 
       assignFreshPbr(lightCount, `fwd_${String(lightCount)}`);
-      const tCompile = performance.now();
-      scene.render();
-      const compileMs = round2(performance.now() - tCompile);
+      const compileMs = await measureCompileFrame(
+        "Lighting & Shader Scaling",
+        `Forward PBR ${String(lightCount)} lights`,
+      );
+      if (isAborted()) break;
 
       const step = await measureStep(
         `lights-fwd-${String(lightCount)}`,
@@ -1155,9 +1219,11 @@ async function runLightingStage(
           }
 
           assignFreshPbr(4, `clustered_${String(clusterCount)}`);
-          const tCompile = performance.now();
-          scene.render();
-          const compileMs = round2(performance.now() - tCompile);
+          const compileMs = await measureCompileFrame(
+            "Lighting & Shader Scaling",
+            `Clustered ${String(clusterCount)} lights`,
+          );
+          if (isAborted()) break;
 
           const step = await measureStep(
             `lights-clustered-${String(clusterCount)}`,
@@ -1183,9 +1249,10 @@ async function runLightingStage(
         } finally {
           if (container) {
             container.dispose();
-          }
-          for (const pt of clusterLights) {
-            pt.dispose();
+          } else {
+            for (const pt of clusterLights) {
+              pt.dispose();
+            }
           }
           activeLights.length = 0;
         }
@@ -1227,6 +1294,7 @@ async function runPostFxStage(
   ticker: BenchmarkFrameTicker,
   isAborted: () => boolean,
   setBlurTestOverlay: (visible: boolean) => void,
+  measureCompileFrame: (stageTitle: string, label: string) => Promise<number | null>,
   measureStep: (
     id: string,
     label: string,
@@ -1315,19 +1383,22 @@ async function runPostFxStage(
         for (const p of props) {
           sg.addShadowCaster(p, false);
         }
-        const t0 = performance.now();
-        scene.render();
-        const compileMs = round2(performance.now() - t0);
-        steps.push(
-          await measureStep(
-            "fx-pcf1024",
-            "+ 1024px PCF Shadows",
-            1024,
-            "px",
-            "Post-FX & Compositor Matrix",
-            compileMs,
-          ),
+        const compileMs = await measureCompileFrame(
+          "Post-FX & Compositor Matrix",
+          "+ 1024px PCF Shadows",
         );
+        if (!isAborted()) {
+          steps.push(
+            await measureStep(
+              "fx-pcf1024",
+              "+ 1024px PCF Shadows",
+              1024,
+              "px",
+              "Post-FX & Compositor Matrix",
+              compileMs,
+            ),
+          );
+        }
       } finally {
         sg?.dispose();
       }
@@ -1346,19 +1417,22 @@ async function runPostFxStage(
         for (const p of props) {
           csm.addShadowCaster(p, false);
         }
-        const t0 = performance.now();
-        scene.render();
-        const compileMs = round2(performance.now() - t0);
-        steps.push(
-          await measureStep(
-            "fx-csm2048",
-            "+ 2048px 2-Cascade CSM",
-            2048,
-            "px",
-            "Post-FX & Compositor Matrix",
-            compileMs,
-          ),
+        const compileMs = await measureCompileFrame(
+          "Post-FX & Compositor Matrix",
+          "+ 2048px 2-Cascade CSM",
         );
+        if (!isAborted()) {
+          steps.push(
+            await measureStep(
+              "fx-csm2048",
+              "+ 2048px 2-Cascade CSM",
+              2048,
+              "px",
+              "Post-FX & Compositor Matrix",
+              compileMs,
+            ),
+          );
+        }
       } finally {
         csm?.dispose();
       }
@@ -1377,19 +1451,22 @@ async function runPostFxStage(
         pipeline.bloomKernel = 32;
         pipeline.bloomWeight = 0.25;
         pipeline.fxaaEnabled = true;
-        const t0 = performance.now();
-        scene.render();
-        const compileMs = round2(performance.now() - t0);
-        steps.push(
-          await measureStep(
-            "fx-aces-bloom",
-            "+ HDR ACES + Bloom + FXAA",
-            1,
-            "pipe",
-            "Post-FX & Compositor Matrix",
-            compileMs,
-          ),
+        const compileMs = await measureCompileFrame(
+          "Post-FX & Compositor Matrix",
+          "+ HDR ACES + Bloom + FXAA",
         );
+        if (!isAborted()) {
+          steps.push(
+            await measureStep(
+              "fx-aces-bloom",
+              "+ HDR ACES + Bloom + FXAA",
+              1,
+              "pipe",
+              "Post-FX & Compositor Matrix",
+              compileMs,
+            ),
+          );
+        }
       } finally {
         pipeline?.dispose();
       }
@@ -1410,23 +1487,27 @@ async function runPostFxStage(
         ssao.totalStrength = 1.0;
         ssao.samples = 8;
         ssao.expensiveBlur = false;
-        const t0 = performance.now();
-        scene.render();
-        const compileMs = round2(performance.now() - t0);
-        steps.push(
-          await measureStep(
-            "fx-ssao2",
-            "+ Half-Res SSAO2",
-            8,
-            "samp",
-            "Post-FX & Compositor Matrix",
-            compileMs,
-          ),
+        const compileMs = await measureCompileFrame(
+          "Post-FX & Compositor Matrix",
+          "+ Half-Res SSAO2",
         );
+        if (!isAborted()) {
+          steps.push(
+            await measureStep(
+              "fx-ssao2",
+              "+ Half-Res SSAO2",
+              8,
+              "samp",
+              "Post-FX & Compositor Matrix",
+              compileMs,
+            ),
+          );
+        }
       } catch {
         // Skip SSAO2 if driver fails MRT pre-pass
       } finally {
         ssao?.dispose();
+        scene.disablePrePassRenderer();
       }
     }
 
@@ -1505,6 +1586,7 @@ async function runCombinedHeavyStage(
   camera: FreeCamera,
   hasWebGL: boolean,
   ticker: BenchmarkFrameTicker,
+  measureCompileFrame: (stageTitle: string, label: string) => Promise<number | null>,
   measureStep: (
     id: string,
     label: string,
@@ -1625,9 +1707,10 @@ async function runCombinedHeavyStage(
       pt2.position.z = Math.sin(t) * 7 + 4;
     });
 
-    const tCompile = performance.now();
-    scene.render();
-    const compileMs = round2(performance.now() - tCompile);
+    const compileMs = await measureCompileFrame(
+      "Combined Heavy Game Scene",
+      `~252 DC + ${formatCountCompact(approxTris)} tris + PBR/PCF/HDR`,
+    );
 
     step = await measureStep(
       "combined-heavy",
